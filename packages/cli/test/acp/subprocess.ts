@@ -38,6 +38,10 @@ type AcpProcess = {
   readonly exited: Promise<number>
   readonly request: <T>(method: string, params?: unknown, timeoutMs?: number) => Promise<JsonRpcResponse<T>>
   readonly waitForMessage: (predicate: Waiter["predicate"], description: string) => Promise<JsonRpcMessage>
+  /** Waits for a request the agent sent to the client. */
+  readonly clientRequest: (method: string) => Promise<JsonRpcMessage>
+  /** Answers a request the agent sent to the client. */
+  readonly respond: (id: unknown, result: unknown) => Promise<void>
   readonly close: () => Promise<number>
   readonly stderr: () => string
   readonly [Symbol.asyncDispose]: () => Promise<void>
@@ -121,7 +125,7 @@ async function removeRoot(root: string, deadline = Date.now() + 15_000): Promise
   }
 }
 
-export function initialize(acp: AcpProcess) {
+export function initialize(acp: AcpProcess, clientCapabilities: Record<string, unknown> = {}) {
   // A cold agent starts its own server and loads its plugins before it can answer; on the merge lane's loaded box
   // that has taken over 20 s (both sides failed their first request in suites-20261118-210025). The suites' own
   // budget is 60 s, so the first request waits most of it rather than failing while the agent is still starting.
@@ -130,7 +134,7 @@ export function initialize(acp: AcpProcess) {
       "initialize",
       {
         protocolVersion: 1,
-        clientCapabilities: { _meta: { "terminal-auth": true } },
+        clientCapabilities: { _meta: { "terminal-auth": true }, ...clientCapabilities },
         clientInfo: { name: "opencode-local-acp", version: "0.1.0" },
       },
       50_000,
@@ -296,7 +300,7 @@ function spawnAcp(input: { readonly env: Record<string, string | undefined> }): 
     })
   }
 
-  const write = async (message: JsonRpcRequest) => {
+  const write = async (message: JsonRpcMessage) => {
     if (inputClosed) throw new Error("ACP stdin is closed")
     await child.stdin.write(encoder.encode(`${JSON.stringify(message)}\n`))
     await child.stdin.flush()
@@ -322,6 +326,9 @@ function spawnAcp(input: { readonly env: Record<string, string | undefined> }): 
     exited: child.exited,
     request,
     waitForMessage: (predicate, description) => take(predicate, 10_000, description),
+    clientRequest: (method) =>
+      take((message) => message.method === method && "id" in message, 20_000, `${method} request`),
+    respond: (id, result) => write({ jsonrpc: "2.0", id, result }),
     async close() {
       if (!inputClosed) {
         inputClosed = true
