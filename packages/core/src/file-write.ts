@@ -34,18 +34,30 @@ export interface Interface {
     context: FileAccess.Invocation,
     preview?: FileDiff.Info,
   ) => Effect.Effect<void, Permission.Error | SessionErrors.NotFoundError>
-  /** Write approved text, keeping an existing UTF-8 BOM, then format the file. */
+  /**
+   * Write approved text, keeping an existing UTF-8 BOM, then format the file. A client attached to the invoking
+   * Session writes it instead when the file is inside its roots, and then nothing formats it here.
+   */
   readonly commit: (
     target: FileAccess.Target,
     content: string,
-  ) => Effect.Effect<Written, Environment.NotFound | Environment.WrongKind | Environment.Failed>
+    context: FileAccess.Invocation,
+  ) => Effect.Effect<
+    Written,
+    Environment.NotFound | Environment.WrongKind | Environment.Failed | FileMutation.ClientError
+  >
   /** Resolve, approve, write and format a whole file. */
   readonly write: (
     input: WriteInput,
     context: FileAccess.Invocation,
   ) => Effect.Effect<
     Written,
-    Environment.NotFound | Environment.WrongKind | Environment.Failed | Permission.Error | SessionErrors.NotFoundError
+    | Environment.NotFound
+    | Environment.WrongKind
+    | Environment.Failed
+    | FileMutation.ClientError
+    | Permission.Error
+    | SessionErrors.NotFoundError
   >
 }
 
@@ -79,9 +91,15 @@ const layer = Layer.effect(
       })
     })
 
-    const commit = Effect.fn("FileWrite.commit")(function* (target: FileAccess.Target, content: string) {
-      const written = yield* fileMutation.writeTextPreservingBom({ target, content })
-      if (!(yield* formatter.file(target))) return written
+    const commit = Effect.fn("FileWrite.commit")(function* (
+      target: FileAccess.Target,
+      content: string,
+      context: FileAccess.Invocation,
+    ) {
+      const written = yield* fileMutation.writeTextPreservingBom({ target, content, sessionID: context.sessionID })
+      // A client that wrote the file already formatted it on save; formatting again here would change the file
+      // outside the client's review.
+      if (written.delegated || !(yield* formatter.file(target))) return written
       return {
         ...written,
         formatted: yield* FileMutation.syncTextBom(target.environment.files, target.absolute, written.bom),
@@ -97,7 +115,7 @@ const layer = Layer.effect(
           context,
           fileDiff(resolved.resource, current?.text ?? "", Bom.split(input.content).text, current ? "modified" : "added"),
         )
-        return yield* commit(resolved, input.content)
+        return yield* commit(resolved, input.content, context)
       }).pipe(fileMutation.withLock([resolved]))
     })
 

@@ -1,3 +1,4 @@
+import { ClientFile } from "@opencode/core/client-file"
 import { CodeModeTool } from "@opencode/core/codemode/tool"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { Environments } from "@opencode/core/environments"
@@ -54,6 +55,8 @@ export const codeModeServices = (
               ),
             ),
             Formatter.node.replace(Layer.mock(Formatter.Service, { file: formatter })),
+            // No client is attached, and the real service needs the session database, which can't build synchronously.
+            ClientFile.node.replace(Layer.mock(ClientFile.Service, { owner: () => Effect.undefined })),
             Flag.node.replace(
               Layer.mock(Flag.Service, {
                 enabled: () => Effect.succeed(enabled),
