@@ -27,6 +27,9 @@ export const Input = Schema.Struct({
 
 export const Output = Schema.Record(Schema.String, Schema.Never)
 
+const directChangesNote =
+  "\n\nNote: the editor reviews the written files, but deletions and moves were applied directly to disk; rejecting the review does not undo them."
+
 type Prepared =
   | (Extract<Patch.Hunk, { readonly type: "add" }> & {
       readonly target: FileAccess.Target
@@ -210,6 +213,8 @@ export const Plugin = {
                 ...Permission.invocation(context),
               })
 
+              // Targets an attached client wrote. It formatted them on save, and only they reach its review.
+              const delegated = new Set<string>()
               yield* Effect.forEach(
                 prepared,
                 (change) =>
@@ -238,9 +243,10 @@ export const Plugin = {
                         .pipe(Effect.mapError((error) => fail(`Failed to delete ${change.target.resource}`, error)))
                     if (change.type !== "delete") {
                       const written = recased ? change.target : target
-                      yield* written.environment.files
-                        .write(written.absolute, new TextEncoder().encode(change.content))
+                      const result = yield* fileMutation
+                        .write({ target: written, content: change.content, sessionID: context.sessionID })
                         .pipe(Effect.mapError((error) => fail(`Failed to write ${target.resource}`, error)))
+                      if (result.delegated) delegated.add(FileAccess.key(target))
                     }
                     if (moveTarget && recased)
                       yield* change.target.environment.files
@@ -268,7 +274,7 @@ export const Plugin = {
                     )
                     formatted.set(
                       FileAccess.key(target),
-                      (yield* formatter.file(target))
+                      !delegated.has(FileAccess.key(target)) && (yield* formatter.file(target))
                         ? yield* FileMutation.syncTextBom(target.environment.files, target.absolute, current.bom).pipe(
                             Effect.mapError((error) => fail(`Failed to sync ${target.absolute}`, error)),
                           )
@@ -282,6 +288,10 @@ export const Plugin = {
                 const target = change.type === "update" && change.moveTarget ? change.moveTarget : change.target
                 return patchFile(change, formatted.get(FileAccess.key(target)))
               })
+              // The client protocol has no delete or rename, so those changes skip the client's review.
+              const direct =
+                delegated.size > 0 &&
+                prepared.some((change) => change.type === "delete" || (change.type === "update" && change.moveTarget))
               return {
                 // The multi-file patch contract intentionally leaves structured output empty.
                 output: {},
@@ -290,7 +300,7 @@ export const Plugin = {
                   ...files.map(
                     (file) => `${file.status === "added" ? "A" : file.status === "deleted" ? "D" : "M"} ${file.file}`,
                   ),
-                ].join("\n"),
+                ].join("\n") + (direct ? directChangesNote : ""),
                 metadata: { files },
               }
             }).pipe(fileMutation.withLock(lockTargets), Effect.mapError(toolFailure("Unable to apply patch")))

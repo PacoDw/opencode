@@ -6,21 +6,27 @@ import { Context, Effect, Layer, Schema } from "effect"
 import { KeyedMutex } from "./effect/keyed-mutex.js"
 import { FSUtil } from "@opencode/util/fs-util"
 import { Bom } from "@opencode/util/bom"
+import { ClientFile } from "./client-file.js"
 import { Environment } from "./environment/index.js"
 import type { Files } from "./environment/index.js"
 import { FileAccess } from "./file-access.js"
 import { AbsolutePath } from "./schema.js"
+import type { SessionSchema } from "./session/schema.js"
 
 export type Target = Pick<FileAccess.Target, "absolute" | "resource" | "environment">
 
 export interface WriteInput {
   readonly target: Target
   readonly content: string | Uint8Array
+  /** The Session whose tool writes. Local text inside an attached client's roots goes through that client. */
+  readonly sessionID?: SessionSchema.ID
 }
 
 export interface TextWriteInput {
   readonly target: Target
   readonly content: string
+  /** The Session whose tool writes. Local text inside an attached client's roots goes through that client. */
+  readonly sessionID?: SessionSchema.ID
 }
 
 export interface WriteResult {
@@ -28,11 +34,15 @@ export interface WriteResult {
   readonly target: string
   readonly resource: string
   readonly existed: boolean
+  /** Present when the attached client wrote the file; the disk then holds whatever the client saved. */
+  readonly delegated?: true
 }
 
 export interface TextWriteResult extends WriteResult {
   readonly bom: boolean
 }
+
+export type ClientError = ClientFile.RejectedError | ClientFile.DetachedError
 
 export interface Interface {
   /**
@@ -42,13 +52,13 @@ export interface Interface {
   readonly withLock: (
     targets: ReadonlyArray<Environment.Place | string>,
   ) => <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E | Environment.Failed, R>
-  readonly write: (input: WriteInput) => Effect.Effect<WriteResult, Environment.Failed>
+  readonly write: (input: WriteInput) => Effect.Effect<WriteResult, Environment.Failed | ClientError>
   /** Add bytes to the end of a file, creating it when missing. */
   readonly append: (input: WriteInput) => Effect.Effect<WriteResult, Environment.Failed>
   /** Write text while retaining an existing UTF-8 BOM and emitting at most one BOM. */
   readonly writeTextPreservingBom: (
     input: TextWriteInput,
-  ) => Effect.Effect<TextWriteResult, Environment.WrongKind | Environment.Failed>
+  ) => Effect.Effect<TextWriteResult, Environment.WrongKind | Environment.Failed | ClientError>
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/FileMutation") {}
@@ -106,6 +116,7 @@ const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
     const access = yield* FileAccess.Service
+    const clientFile = yield* ClientFile.Service
     const transactionLocks = yield* TransactionLocks
     const locks = KeyedMutex.makeUnsafe<string>()
     const withLock: Interface["withLock"] = (targets) => (effect) =>
@@ -138,13 +149,36 @@ const layer = Layer.effect(
       existed,
     })
 
+    const exists = (target: Target) =>
+      target.environment.files.stat(target.absolute).pipe(
+        Effect.as(true),
+        Effect.catchTag("Environment.NotFound", () => Effect.succeed(false)),
+      )
+
+    // The client's roots are paths on this host, so only local targets can belong to it.
+    const owner = (target: Target, sessionID: SessionSchema.ID) =>
+      target.environment.local ? clientFile.owner(sessionID, target.absolute) : Effect.undefined
+
+    // The client reports success only after it saved the file, so later reads see what it wrote. Unlike a
+    // local write, the wait stays interruptible: the user can cancel the turn while the client decides.
+    const delegate = <A extends { readonly text: string; readonly existed: boolean }, E>(
+      target: Target,
+      owner: SessionSchema.ID,
+      origin: SessionSchema.ID,
+      prepare: Effect.Effect<A, E>,
+    ) =>
+      locks.withLock(FileAccess.key(target))(
+        Effect.gen(function* () {
+          const prepared = yield* prepare
+          yield* clientFile.write({ owner, origin, path: target.absolute, content: prepared.text })
+          return { prepared, result: { ...writeResult(target, prepared.existed), delegated: true as const } }
+        }),
+      )
+
     const put = (input: WriteInput, store: "write" | "append") =>
       withTargetLock(input.target)(
         Effect.gen(function* () {
-          const existed = yield* input.target.environment.files.stat(input.target.absolute).pipe(
-            Effect.as(true),
-            Effect.catchTag("Environment.NotFound", () => Effect.succeed(false)),
-          )
+          const existed = yield* exists(input.target)
           yield* input.target.environment.files[store](
             input.target.absolute,
             typeof input.content === "string" ? new TextEncoder().encode(input.content) : input.content,
@@ -153,35 +187,54 @@ const layer = Layer.effect(
         }),
       )
 
-    const write = Effect.fn("FileMutation.write")((input: WriteInput) => put(input, "write"))
+    const write = Effect.fn("FileMutation.write")(function* (input: WriteInput) {
+      const content = input.content
+      if (typeof content !== "string" || input.sessionID === undefined) return yield* put(input, "write")
+      const client = yield* owner(input.target, input.sessionID)
+      if (client === undefined) return yield* put(input, "write")
+      const delegated = yield* delegate(
+        input.target,
+        client,
+        input.sessionID,
+        exists(input.target).pipe(Effect.map((existed) => ({ text: content, existed }))),
+      )
+      return delegated.result
+    })
 
+    // Appends stay local: the client protocol only replaces whole files.
     const append = Effect.fn("FileMutation.append")((input: WriteInput) => put(input, "append"))
 
-    const writeTextPreservingBom = Effect.fn("FileMutation.writeTextPreservingBom")((input: TextWriteInput) =>
-      withTargetLock(input.target)(
-        Effect.gen(function* () {
-          const next = Bom.split(input.content)
-          const current = yield* input.target.environment.files
-            .read(input.target.absolute, { offset: 0, length: 3 })
-            .pipe(
-              Effect.map((result) => result.bytes),
-              Effect.catchTag("Environment.NotFound", () => Effect.undefined),
-            )
-          const bom = Boolean(current && Bom.has(current)) || next.bom
-          yield* input.target.environment.files.write(
-            input.target.absolute,
-            new TextEncoder().encode(Bom.join(next.text, bom)),
+    const writeTextPreservingBom = Effect.fn("FileMutation.writeTextPreservingBom")(function* (input: TextWriteInput) {
+      const prepare = Effect.gen(function* () {
+        const next = Bom.split(input.content)
+        const current = yield* input.target.environment.files
+          .read(input.target.absolute, { offset: 0, length: 3 })
+          .pipe(
+            Effect.map((result) => result.bytes),
+            Effect.catchTag("Environment.NotFound", () => Effect.undefined),
           )
-          return { ...writeResult(input.target, current !== undefined), bom }
+        const bom = Boolean(current && Bom.has(current)) || next.bom
+        return { text: Bom.join(next.text, bom), existed: current !== undefined, bom }
+      })
+      const client = input.sessionID === undefined ? undefined : yield* owner(input.target, input.sessionID)
+      if (client !== undefined && input.sessionID !== undefined) {
+        const delegated = yield* delegate(input.target, client, input.sessionID, prepare)
+        return { ...delegated.result, bom: delegated.prepared.bom }
+      }
+      return yield* withTargetLock(input.target)(
+        Effect.gen(function* () {
+          const prepared = yield* prepare
+          yield* input.target.environment.files.write(input.target.absolute, new TextEncoder().encode(prepared.text))
+          return { ...writeResult(input.target, prepared.existed), bom: prepared.bom }
         }),
-      ),
-    )
+      )
+    })
 
     return Service.of({ withLock, write, append, writeTextPreservingBom })
   }),
 )
 
-export const node = makeLocationNode({ service: Service, layer, deps: [FileAccess.node, transactionLocksNode] })
+export const node = makeLocationNode({ service: Service, layer, deps: [FileAccess.node, transactionLocksNode, ClientFile.node] })
 
 /**
  * Deferred until the corresponding integrations exist.
