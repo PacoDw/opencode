@@ -320,6 +320,8 @@ export type RpcOutput = { output?: any }
 
 export type PermissionReply = "once" | "always" | "reject"
 
+export type ClientFileID = string
+
 export type PtyID = string
 
 export type JobStatus = "running" | "completed" | "error" | "cancelled"
@@ -2017,6 +2019,15 @@ export type PermissionReplied = {
   data: { sessionID: SessionID; requestID: PermissionID; reply: PermissionReply }
 }
 
+export type ClientFileWriteRequested = {
+  id: EventID
+  created: number
+  metadata?: { [x: string]: any }
+  type: "client-file.write.requested"
+  location?: LocationRef
+  data: { id: ClientFileID; sessionID: SessionID; origin: SessionID; path: AbsolutePath; content: string }
+}
+
 export type PluginUpdated = {
   id: EventID
   created: number
@@ -3248,6 +3259,7 @@ export type V2Event =
   | ReferenceUpdated
   | PermissionAsked
   | PermissionReplied
+  | ClientFileWriteRequested
   | PluginUpdated
   | ProjectUpdated
   | WorktreeUpdated
@@ -3549,6 +3561,14 @@ export type PermissionNotFoundError = {
 }
 export const isPermissionNotFoundError = (value: unknown): value is PermissionNotFoundError =>
   typeof value === "object" && value !== null && "_tag" in value && value["_tag"] === "PermissionNotFoundError"
+
+export type ClientFileRequestNotFoundError = {
+  readonly _tag: "ClientFileRequestNotFoundError"
+  readonly requestID: string
+  readonly message: string
+}
+export const isClientFileRequestNotFoundError = (value: unknown): value is ClientFileRequestNotFoundError =>
+  typeof value === "object" && value !== null && "_tag" in value && value["_tag"] === "ClientFileRequestNotFoundError"
 
 export type FileNotFoundError = { readonly _tag: "FileNotFoundError"; readonly path: string; readonly message: string }
 export const isFileNotFoundError = (value: unknown): value is FileNotFoundError =>
@@ -4683,6 +4703,22 @@ export type PermissionReplyInput = {
 
 export type PermissionReplyOutput = void
 
+export type ClientFileAttachInput = { readonly sessionID: string; readonly roots: ReadonlyArray<string> }
+
+export type ClientFileAttachOutput = void
+
+export type ClientFileDetachInput = { readonly sessionID: string }
+
+export type ClientFileDetachOutput = void
+
+export type ClientFileReplyInput = {
+  readonly sessionID: string
+  readonly requestID: string
+  readonly error?: string | undefined
+}
+
+export type ClientFileReplyOutput = void
+
 export type FileReadInput = {
   readonly location?: { readonly directory?: string | undefined } | undefined
   readonly path: string
@@ -4820,6 +4856,7 @@ export type EventSubscribeInput = {
         | "reference.updated"
         | "permission.asked"
         | "permission.replied"
+        | "client-file.write.requested"
         | "plugin.updated"
         | "project.updated"
         | "worktree.updated"
