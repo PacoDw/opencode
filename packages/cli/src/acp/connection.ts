@@ -5,6 +5,8 @@ import {
   type CreateElicitationRequest,
   type CreateElicitationResponse,
   type JsonRpcId,
+  type ReadTextFileRequest,
+  type ReadTextFileResponse,
   RequestError,
   type RequestPermissionRequest,
   type RequestPermissionResponse,
@@ -28,6 +30,7 @@ export interface Interface {
   readonly createElicitation: (
     params: CreateElicitationRequest,
   ) => Effect.Effect<CreateElicitationResponse, RequestError>
+  readonly readTextFile: (params: ReadTextFileRequest) => Effect.Effect<ReadTextFileResponse, RequestError>
   readonly writeTextFile: (params: WriteTextFileRequest) => Effect.Effect<WriteTextFileResponse, RequestError>
   readonly responded: (requestId: JsonRpcId) => Effect.Effect<void>
 }
@@ -62,6 +65,10 @@ export function make(app: AgentApp, stream: Stream) {
       createElicitation: (params) =>
         promise((signal) =>
           agent.client.request(methods.client.elicitation.create, params, { cancellationSignal: signal }),
+        ),
+      readTextFile: (params) =>
+        promise((signal) =>
+          agent.client.request(methods.client.fs.readTextFile, params, { cancellationSignal: signal }),
         ),
       writeTextFile: (params) =>
         promise((signal) =>

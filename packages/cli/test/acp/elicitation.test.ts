@@ -42,7 +42,13 @@ const questions = (sessionID: string, id = "frm_question") =>
     },
   })
 
-const capable = { childSessionUpdates: false, formElicitation: true, compaction: false, writeTextFile: false }
+const capable = {
+  childSessionUpdates: false,
+  formElicitation: true,
+  compaction: false,
+  readTextFile: false,
+  writeTextFile: false,
+}
 
 const form = (
   fields: ACPElicitation.AskedForm["fields"],
