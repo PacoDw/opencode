@@ -31,7 +31,16 @@ export const make = Effect.fnUntraced(function* (input: {
   const attached = new Set<string>()
 
   const write = (request: WriteRequest) =>
-    input.connection.writeTextFile({ sessionId: request.sessionID, path: request.path, content: request.content }).pipe(
+    Ref.get(input.capabilities).pipe(
+      // Zed diffs a write against its snapshot from the last read of the file, not the current buffer, so refresh it first.
+      Effect.flatMap((capabilities) =>
+        capabilities.readTextFile
+          ? input.connection.readTextFile({ sessionId: request.sessionID, path: request.path, limit: 1 })
+          : Effect.void,
+      ),
+      Effect.andThen(
+        input.connection.writeTextFile({ sessionId: request.sessionID, path: request.path, content: request.content }),
+      ),
       Effect.as(undefined),
       // Any failure, a lost connection included, must reach the tool; an unanswered write never ends.
       Effect.catchCause((cause) =>

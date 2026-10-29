@@ -668,6 +668,7 @@ function translate(row: Row) {
       childSessionUpdates: context.childUpdates,
       formElicitation: false,
       compaction: context.compaction,
+      readTextFile: false,
       writeTextFile: false,
     }
     return {

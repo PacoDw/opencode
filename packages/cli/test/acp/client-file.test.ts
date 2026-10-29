@@ -48,7 +48,40 @@ describe("acp client file writes over the wire", () => {
     await acp.until(() => acp.server.clientFiles.replies.length > 0, "client file reply")
 
     expect(acp.fileWrites).toMatchObject([{ sessionId: acp.sessionId, path: target, content: "after\n" }])
+    expect(acp.fileCalls).toEqual(["fs/write_text_file"])
     expect(acp.server.clientFiles.replies).toEqual([{ sessionID: acp.sessionId, requestID: "cfw_1" }])
+  })
+
+  test("reads the file through a client that can read before writing it", async () => {
+    await using acp = await startSession({ capabilities: { readTextFile: true, writeTextFile: true } })
+    const target = path.join(workspace, "src", "index.ts")
+
+    acp.server.send(clientFileWriteRequested(acp.sessionId, "cfw_1", { path: target, content: "after\n" }))
+    await acp.until(() => acp.server.clientFiles.replies.length > 0, "client file reply")
+
+    expect(acp.fileCalls).toEqual(["fs/read_text_file", "fs/write_text_file"])
+    expect(acp.fileReads).toEqual([{ sessionId: acp.sessionId, path: target, limit: 1 }])
+    expect(acp.fileWrites).toMatchObject([{ sessionId: acp.sessionId, path: target, content: "after\n" }])
+    expect(acp.server.clientFiles.replies).toEqual([{ sessionID: acp.sessionId, requestID: "cfw_1" }])
+  })
+
+  test("reports a failed read to the server without writing", async () => {
+    await using acp = await startSession({
+      capabilities: { readTextFile: true, writeTextFile: true },
+      readTextFile: () => {
+        throw RequestError.resourceNotFound("/workspace/a.ts")
+      },
+    })
+
+    acp.server.send(
+      clientFileWriteRequested(acp.sessionId, "cfw_unread", { path: path.join(workspace, "a.ts"), content: "x" }),
+    )
+    await acp.until(() => acp.server.clientFiles.replies.length > 0, "client file reply")
+
+    expect(acp.fileWrites).toEqual([])
+    expect(acp.server.clientFiles.replies).toEqual([
+      { sessionID: acp.sessionId, requestID: "cfw_unread", error: expect.stringContaining("Resource not found") },
+    ])
   })
 
   test("reports the client's failure to the server", async () => {

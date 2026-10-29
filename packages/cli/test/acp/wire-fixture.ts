@@ -13,6 +13,8 @@ import {
   type CreateElicitationRequest,
   type CreateElicitationResponse,
   type McpServer,
+  type ReadTextFileRequest,
+  type ReadTextFileResponse,
   type RequestPermissionRequest,
   type RequestPermissionResponse,
   type SessionNotification,
@@ -160,6 +162,7 @@ export type WireOptions = {
     request: CreateElicitationRequest,
     signal: AbortSignal,
   ) => CreateElicitationResponse | Promise<CreateElicitationResponse>
+  readonly readTextFile?: (request: ReadTextFileRequest) => ReadTextFileResponse | Promise<ReadTextFileResponse>
   readonly writeTextFile?: (request: WriteTextFileRequest) => WriteTextFileResponse | Promise<WriteTextFileResponse>
   readonly cancelDrainTimeout?: Duration.Input
 }
@@ -185,6 +188,7 @@ export type InitializeOptions = {
   readonly terminalAuth?: boolean
   readonly elicitation?: boolean
   readonly compaction?: CompactionCapabilities | null
+  readonly readTextFile?: boolean
   readonly writeTextFile?: boolean
 }
 
@@ -479,7 +483,10 @@ export async function startWire(options: WireOptions = {}) {
   const permissions: RequestPermissionRequest[] = []
   const childUpdates: Array<typeof ChildUpdate.Type> = []
   const elicitations: CreateElicitationRequest[] = []
+  const fileReads: ReadTextFileRequest[] = []
   const fileWrites: WriteTextFileRequest[] = []
+  // The fs/* methods in arrival order, so a test can assert how reads and writes interleave.
+  const fileCalls: string[] = []
   // Client handlers record SDK-validated params; responses wait until they have seen every earlier agent message.
   const counts = { sent: 0, handled: 0 }
   const handled = <Value>(list: Value[], value: Value) => {
@@ -518,7 +525,13 @@ export async function startWire(options: WireOptions = {}) {
       handled(elicitations, ctx.params)
       return options.elicitation?.(ctx.params, ctx.signal) ?? { action: "cancel" }
     })
+    .onRequest("fs/read_text_file", (ctx) => {
+      fileCalls.push("fs/read_text_file")
+      handled(fileReads, ctx.params)
+      return options.readTextFile?.(ctx.params) ?? { content: "" }
+    })
     .onRequest("fs/write_text_file", (ctx) => {
+      fileCalls.push("fs/write_text_file")
       handled(fileWrites, ctx.params)
       return options.writeTextFile?.(ctx.params) ?? {}
     })
@@ -578,7 +591,14 @@ export async function startWire(options: WireOptions = {}) {
     request("initialize", {
       protocolVersion: 1,
       clientCapabilities: {
-        ...(capabilities.writeTextFile ? { fs: { writeTextFile: true } } : {}),
+        ...(capabilities.readTextFile || capabilities.writeTextFile
+          ? {
+              fs: {
+                ...(capabilities.readTextFile ? { readTextFile: true } : {}),
+                ...(capabilities.writeTextFile ? { writeTextFile: true } : {}),
+              },
+            }
+          : {}),
         ...(capabilities.elicitation ? { elicitation: { form: {} } } : {}),
         ...(capabilities.compaction !== undefined ? { session: { compaction: capabilities.compaction } } : {}),
         _meta: {
@@ -596,7 +616,9 @@ export async function startWire(options: WireOptions = {}) {
     permissions,
     childUpdates,
     elicitations,
+    fileReads,
     fileWrites,
+    fileCalls,
     logs,
     request,
     requestExt,
