@@ -239,9 +239,11 @@ const put = (
         const preview =
           after !== undefined && before !== undefined ? fileDiff(target.resource, before, after, status) : undefined
         yield* host.fileWrite.authorize(target, host.context, preview)
+        // Valid UTF-8 goes as text, which decodes back to the same bytes, so a client attached to the session can
+        // write it and show it in its review, as it does for the write tool. Appends and binary data stay local.
         yield* options.append
           ? host.fileMutation.append({ target, content: bytes })
-          : host.fileMutation.write({ target, content: bytes })
+          : host.fileMutation.write({ target, content: text(bytes) ?? bytes, sessionID: host.context.sessionID })
         // The run's record reuses the request's diff. An append's diff starts at an empty file, so only its counts hold.
         yield* options.append
           ? CodeModeDiffs.appended(target, status, after)

@@ -7,6 +7,7 @@ import { LayerNode } from "@opencode/util/effect/layer-node"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { Bus } from "@opencode/core/bus"
 import { ClientFile } from "@opencode/core/client-file"
+import { CodeModeTool } from "@opencode/core/codemode/tool"
 import { Config } from "@opencode/core/config"
 import { Database } from "@opencode/core/database/database"
 import { Environment } from "@opencode/core/environment/index"
@@ -30,7 +31,7 @@ import { location } from "./fixture/location"
 import { withTempDir } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
 import { permissionLayer } from "./lib/permission"
-import { executeTool, registerToolPlugin, toolIdentity } from "./lib/tool"
+import { executeTool, noToolCalls, registerToolPlugin, toolIdentity } from "./lib/tool"
 
 const deps = [
   Tool.node,
@@ -80,6 +81,9 @@ const provide = (directory: string, local: ReturnType<typeof makeLocal>, flags =
         Tool.node,
         FileAccess.node,
         FileMutation.node,
+        FileWrite.node,
+        Location.node,
+        Permission.node,
         editToolNode,
         writeToolNode,
         patchToolNode,
@@ -313,6 +317,40 @@ describe("tool writes through an attached client", () => {
         expect(received).toEqual([])
         expect(local.writes).toEqual([path.join(tmp.path, "added.txt")])
         expect(settled.content?.[0]).toMatchObject({ type: "text", text: expect.not.stringContaining(reviewWarning) })
+      }).pipe(provide(tmp.path, local))
+    }),
+  )
+})
+
+describe("Code Mode Bun with a client attached", () => {
+  it.live("Bun.write sends text to the client and writes binary data locally", () =>
+    withTempDir((tmp) => {
+      const local = makeLocal()
+      const text = path.join(tmp.path, "notes.txt")
+      const binary = path.join(tmp.path, "data.bin")
+      return Effect.gen(function* () {
+        const received = yield* startClient(saveToDisk())
+        yield* attach(tmp.path)
+
+        const result = yield* CodeModeTool.create({
+          inventory: { tools: new Map() },
+          mode: { full: true, agents: false },
+          executeTool: () => Effect.die("The program calls no tools."),
+          permission: yield* Permission.Service,
+          services: yield* CodeModeTool.services,
+        }).execute(
+          {
+            code: `await Bun.write("notes.txt", "from a script\\n")
+              await Bun.write("data.bin", new Uint8Array([0xff, 0xfe, 0x00]))
+              return await Bun.file("notes.txt").text()`,
+          },
+          { sessionID, ...toolIdentity, id: Tool.CallID.make("call_bun"), progress: () => Effect.void, tool: noToolCalls },
+        )
+
+        expect(result.output.output).toBe("from a script\n")
+        expect(received).toMatchObject([{ sessionID, path: text, content: "from a script\n" }])
+        expect(local.writes).toEqual([binary])
+        expect([...(yield* Effect.promise(() => fs.readFile(binary)))]).toEqual([0xff, 0xfe, 0x00])
       }).pipe(provide(tmp.path, local))
     }),
   )
