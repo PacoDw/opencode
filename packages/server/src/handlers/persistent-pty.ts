@@ -22,6 +22,7 @@ import { makeBlob } from "./blob"
 import { makeBrowserTunnel } from "./experimental/browser-tunnel"
 import { makeAutomation } from "./automation"
 import { makeJob } from "./job"
+import { makeClientFile } from "./client-file"
 import { makeMachine, makeMachineLink } from "./machine"
 import { makeMediaGet } from "./media"
 import { makePush } from "./push"
@@ -43,6 +44,7 @@ export const PersistentPtyHandler = HttpApiBuilder.group(Api, "server.experiment
     const machineLink = yield* makeMachineLink
     const browserTunnel = yield* makeBrowserTunnel
     const push = yield* makePush
+    const clientFile = yield* makeClientFile
 
     return handlers
       .handleRaw("media.get", (ctx) => mediaGet(ctx.params.hash, ctx.request))
@@ -83,6 +85,11 @@ export const PersistentPtyHandler = HttpApiBuilder.group(Api, "server.experiment
       .handle("artifacts.update", (ctx) => artifact.update(ctx.params.artifactID, ctx.query, ctx.payload, ctx.request))
       .handle("artifacts.delete", (ctx) => artifact.remove(ctx.params.artifactID, ctx.query, ctx.request))
       .handleRaw("artifacts.view", (ctx) => artifact.view(ctx.params.artifactID, ctx.query, ctx.request))
+      .handle("clientFile.attach", (ctx) => clientFile.attach(ctx.params.sessionID, ctx.payload.roots))
+      .handle("clientFile.detach", (ctx) => clientFile.detach(ctx.params.sessionID))
+      .handle("clientFile.reply", (ctx) =>
+        clientFile.reply(ctx.params.sessionID, ctx.params.requestID, ctx.payload.error),
+      )
       .handle("automation.create", (ctx) => automation.create(ctx.payload))
       .handle("automation.list", (ctx) => automation.list(ctx.query))
       .handle("automation.get", (ctx) => automation.get(ctx.params.automationID))

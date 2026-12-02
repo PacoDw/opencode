@@ -963,7 +963,7 @@ function startServer(options: WireOptions, changed: () => void) {
           return noContent()
         }),
       },
-      "/api/session/:sessionID/client-file": {
+      "/api/experimental/client-file/:sessionID": {
         PUT: body(ClientFileAttachBody, (req, input) => {
           if (!fake.sessions.has(req.params.sessionID)) return notFound(req.params.sessionID)
           fake.clientFiles.attached.push({ sessionID: req.params.sessionID, roots: input.roots })
@@ -974,7 +974,7 @@ function startServer(options: WireOptions, changed: () => void) {
           return noContent()
         }),
       },
-      "/api/session/:sessionID/client-file/:requestID/reply": {
+      "/api/experimental/client-file/:sessionID/:requestID/reply": {
         POST: body(ClientFileReplyBody, (req, input) => {
           fake.clientFiles.replies.push({
             sessionID: req.params.sessionID,

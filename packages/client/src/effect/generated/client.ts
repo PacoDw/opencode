@@ -201,12 +201,6 @@ import type {
   PermissionGetOutput,
   PermissionReplyInput,
   PermissionReplyOutput,
-  ClientFileAttachInput,
-  ClientFileAttachOutput,
-  ClientFileDetachInput,
-  ClientFileDetachOutput,
-  ClientFileReplyInput,
-  ClientFileReplyOutput,
   FileListInput,
   FileListOutput,
   FileFindInput,
@@ -290,6 +284,12 @@ import type {
   ExperimentalArtifactsUpdateOutput,
   ExperimentalArtifactsDeleteInput,
   ExperimentalArtifactsDeleteOutput,
+  ExperimentalClientFileAttachInput,
+  ExperimentalClientFileAttachOutput,
+  ExperimentalClientFileDetachInput,
+  ExperimentalClientFileDetachOutput,
+  ExperimentalClientFileReplyInput,
+  ExperimentalClientFileReplyOutput,
   ExperimentalJobListInput,
   ExperimentalJobListOutput,
   ExperimentalJobCancelInput,
@@ -1446,35 +1446,6 @@ const adaptGroupPermission = (raw: RawClient["server.permission"]) => ({
   reply: EndpointPermissionReply(raw),
 })
 
-const EndpointClientFileAttach = (raw: RawClient["server.clientFile"]) => (input: ClientFileAttachInput) =>
-  preserveEffect<ClientFileAttachOutput>()(
-    raw["session.clientFile.attach"]({
-      params: { sessionID: input["sessionID"] },
-      payload: { roots: input["roots"] },
-    }).pipe(Effect.mapError(mapClientError)),
-  )
-
-const EndpointClientFileDetach = (raw: RawClient["server.clientFile"]) => (input: ClientFileDetachInput) =>
-  preserveEffect<ClientFileDetachOutput>()(
-    raw["session.clientFile.detach"]({ params: { sessionID: input["sessionID"] } }).pipe(
-      Effect.mapError(mapClientError),
-    ),
-  )
-
-const EndpointClientFileReply = (raw: RawClient["server.clientFile"]) => (input: ClientFileReplyInput) =>
-  preserveEffect<ClientFileReplyOutput>()(
-    raw["session.clientFile.reply"]({
-      params: { sessionID: input["sessionID"], requestID: input["requestID"] },
-      payload: { error: input["error"] },
-    }).pipe(Effect.mapError(mapClientError)),
-  )
-
-const adaptGroupClientFile = (raw: RawClient["server.clientFile"]) => ({
-  attach: EndpointClientFileAttach(raw),
-  detach: EndpointClientFileDetach(raw),
-  reply: EndpointClientFileReply(raw),
-})
-
 const EndpointFileList = (raw: RawClient["server.fs"]) => (input?: FileListInput) =>
   preserveEffect<FileListOutput>()(
     raw["fs.list"]({ query: { location: input?.["location"], path: input?.["path"] } }).pipe(
@@ -1878,6 +1849,29 @@ const EndpointExperimentalArtifactsDelete =
       }).pipe(Effect.mapError(mapClientError)),
     )
 
+const EndpointExperimentalClientFileAttach =
+  (raw: RawClient["server.experimental"]) => (input: ExperimentalClientFileAttachInput) =>
+    preserveEffect<ExperimentalClientFileAttachOutput>()(
+      raw["clientFile.attach"]({ params: { sessionID: input["sessionID"] }, payload: { roots: input["roots"] } }).pipe(
+        Effect.mapError(mapClientError),
+      ),
+    )
+
+const EndpointExperimentalClientFileDetach =
+  (raw: RawClient["server.experimental"]) => (input: ExperimentalClientFileDetachInput) =>
+    preserveEffect<ExperimentalClientFileDetachOutput>()(
+      raw["clientFile.detach"]({ params: { sessionID: input["sessionID"] } }).pipe(Effect.mapError(mapClientError)),
+    )
+
+const EndpointExperimentalClientFileReply =
+  (raw: RawClient["server.experimental"]) => (input: ExperimentalClientFileReplyInput) =>
+    preserveEffect<ExperimentalClientFileReplyOutput>()(
+      raw["clientFile.reply"]({
+        params: { sessionID: input["sessionID"], requestID: input["requestID"] },
+        payload: { error: input["error"] },
+      }).pipe(Effect.mapError(mapClientError)),
+    )
+
 const EndpointExperimentalJobList = (raw: RawClient["server.experimental"]) => (input?: ExperimentalJobListInput) =>
   preserveEffect<ExperimentalJobListOutput>()(
     raw["job.list"]({
@@ -2092,6 +2086,11 @@ const adaptGroupExperimental = (raw: RawClient["server.experimental"]) => ({
     get: EndpointExperimentalArtifactsGet(raw),
     update: EndpointExperimentalArtifactsUpdate(raw),
     delete: EndpointExperimentalArtifactsDelete(raw),
+  },
+  clientFile: {
+    attach: EndpointExperimentalClientFileAttach(raw),
+    detach: EndpointExperimentalClientFileDetach(raw),
+    reply: EndpointExperimentalClientFileReply(raw),
   },
   job: { list: EndpointExperimentalJobList(raw), cancel: EndpointExperimentalJobCancel(raw) },
   machine: {
@@ -2375,7 +2374,6 @@ const adaptClient = (raw: RawClient) => {
     project: adaptGroupProject(raw["server.project"]),
     form: adaptGroupForm(raw["server.form"]),
     permission: adaptGroupPermission(raw["server.permission"]),
-    clientFile: adaptGroupClientFile(raw["server.clientFile"]),
     file: adaptGroupFile(raw["server.fs"]),
     command: adaptGroupCommand(raw["server.command"]),
     skill: adaptGroupSkill(raw["server.skill"]),
