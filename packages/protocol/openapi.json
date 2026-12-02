@@ -14469,7 +14469,7 @@
             }
           }
         },
-        "description": "Route the session's text file writes under the given roots, including its subagents' writes, through `client-file.write.requested` events instead of the local filesystem. Experimental: may change without compatibility guarantees.",
+        "description": "Route the session's text file writes under the given roots, including its subagents' writes, through `client-file.write.requested` events instead of the local filesystem. Needs the `client_file_writes` flag; without it, writes stay local. Experimental: may change without compatibility guarantees.",
         "summary": "Attach a file-writing client",
         "requestBody": {
           "content": {
@@ -20255,6 +20255,9 @@
                 "type": "boolean"
               },
               "google_ai_plan": {
+                "type": "boolean"
+              },
+              "client_file_writes": {
                 "type": "boolean"
               },
               "browser_stream_tunnel": {
