@@ -26,7 +26,7 @@ export const ClientFileEndpoints = [
     annotations(
       "attach",
       "Attach a file-writing client",
-      "Route the session's text file writes under the given roots, including its subagents' writes, through `client-file.write.requested` events instead of the local filesystem.",
+      "Route the session's text file writes under the given roots, including its subagents' writes, through `client-file.write.requested` events instead of the local filesystem. Needs the `client_file_writes` flag; without it, writes stay local.",
     ),
   ),
   HttpApiEndpoint.delete("clientFile.detach", "/api/experimental/client-file/:sessionID", {

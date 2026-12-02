@@ -10,6 +10,7 @@ import { ClientFile } from "./client-file.js"
 import { Environment } from "./environment/index.js"
 import type { Files } from "./environment/index.js"
 import { FileAccess } from "./file-access.js"
+import { Flag } from "./flag.js"
 import { AbsolutePath } from "./schema.js"
 import type { SessionSchema } from "./session/schema.js"
 
@@ -117,6 +118,7 @@ const layer = Layer.effect(
   Effect.gen(function* () {
     const access = yield* FileAccess.Service
     const clientFile = yield* ClientFile.Service
+    const flags = yield* Flag.Service
     const transactionLocks = yield* TransactionLocks
     const locks = KeyedMutex.makeUnsafe<string>()
     const withLock: Interface["withLock"] = (targets) => (effect) =>
@@ -156,8 +158,10 @@ const layer = Layer.effect(
       )
 
     // The client's roots are paths on this host, so only local targets can belong to it.
-    const owner = (target: Target, sessionID: SessionSchema.ID) =>
-      target.environment.local ? clientFile.owner(sessionID, target.absolute) : Effect.undefined
+    const owner = Effect.fnUntraced(function* (target: Target, sessionID: SessionSchema.ID) {
+      if (!target.environment.local || !(yield* flags.enabled("client_file_writes"))) return undefined
+      return yield* clientFile.owner(sessionID, target.absolute)
+    })
 
     // The client reports success only after it saved the file, so later reads see what it wrote. Unlike a
     // local write, the wait stays interruptible: the user can cancel the turn while the client decides.
@@ -234,7 +238,11 @@ const layer = Layer.effect(
   }),
 )
 
-export const node = makeLocationNode({ service: Service, layer, deps: [FileAccess.node, transactionLocksNode, ClientFile.node] })
+export const node = makeLocationNode({
+  service: Service,
+  layer,
+  deps: [FileAccess.node, transactionLocksNode, ClientFile.node, Flag.node],
+})
 
 /**
  * Deferred until the corresponding integrations exist.

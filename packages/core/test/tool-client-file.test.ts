@@ -69,7 +69,7 @@ const it = testEffect(Layer.empty)
 /** What opencode itself did to the disk, and which files its formatter touched. */
 const makeLocal = () => ({ writes: [] as string[], formatted: [] as string[] })
 
-const provide = (directory: string, local: ReturnType<typeof makeLocal>) =>
+const provide = (directory: string, local: ReturnType<typeof makeLocal>, flags = "client_file_writes") =>
   Effect.provide(
     AppNodeBuilder.build(
       LayerNode.group([
@@ -101,6 +101,7 @@ const provide = (directory: string, local: ReturnType<typeof makeLocal>) =>
         ),
         Permission.node.replace(permissionLayer({ assert: () => Effect.void })),
         Config.node.replace(Config.testLayer()),
+        Flag.node.replace(Flag.testLayer([], { overrides: flags })),
       ],
     ),
   )
@@ -346,6 +347,29 @@ describe("FileMutation with a client attached", () => {
         }).pipe(provide(tmp.path, local))
       }),
     ),
+  )
+
+  it.live("writes locally when the client_file_writes flag is off", () =>
+    withTempDir((tmp) => {
+      const local = makeLocal()
+      return Effect.gen(function* () {
+        const received = yield* startClient(saveToDisk())
+        yield* attach(tmp.path)
+        const access = yield* FileAccess.Service
+        const mutation = yield* FileMutation.Service
+        const target = yield* access.resolve({ path: "inside.txt" })
+
+        const results = [
+          yield* mutation.write({ target, content: "on disk", sessionID }),
+          yield* mutation.writeTextPreservingBom({ target, content: "text on disk", sessionID }),
+        ]
+
+        expect(results.map((result) => result.delegated)).toEqual([undefined, undefined])
+        expect(received).toEqual([])
+        expect(local.writes).toEqual([target.absolute, target.absolute])
+        expect(yield* read(target.absolute)).toBe("text on disk")
+      }).pipe(provide(tmp.path, local, "-client_file_writes"))
+    }),
   )
 
   it.live("writes a file of another machine there, even when its path is inside the roots", () =>
