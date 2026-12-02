@@ -3764,14 +3764,6 @@ export type PermissionNotFoundError = {
 export const isPermissionNotFoundError = (value: unknown): value is PermissionNotFoundError =>
   typeof value === "object" && value !== null && "_tag" in value && value["_tag"] === "PermissionNotFoundError"
 
-export type ClientFileRequestNotFoundError = {
-  readonly _tag: "ClientFileRequestNotFoundError"
-  readonly requestID: string
-  readonly message: string
-}
-export const isClientFileRequestNotFoundError = (value: unknown): value is ClientFileRequestNotFoundError =>
-  typeof value === "object" && value !== null && "_tag" in value && value["_tag"] === "ClientFileRequestNotFoundError"
-
 export type FileNotFoundError = { readonly _tag: "FileNotFoundError"; readonly path: string; readonly message: string }
 export const isFileNotFoundError = (value: unknown): value is FileNotFoundError =>
   typeof value === "object" && value !== null && "_tag" in value && value["_tag"] === "FileNotFoundError"
@@ -3829,6 +3821,14 @@ export type ArtifactNotFoundError = {
 }
 export const isArtifactNotFoundError = (value: unknown): value is ArtifactNotFoundError =>
   typeof value === "object" && value !== null && "_tag" in value && value["_tag"] === "ArtifactNotFoundError"
+
+export type ClientFileRequestNotFoundError = {
+  readonly _tag: "ClientFileRequestNotFoundError"
+  readonly requestID: string
+  readonly message: string
+}
+export const isClientFileRequestNotFoundError = (value: unknown): value is ClientFileRequestNotFoundError =>
+  typeof value === "object" && value !== null && "_tag" in value && value["_tag"] === "ClientFileRequestNotFoundError"
 
 export type MachineNotFoundError = {
   readonly _tag: "MachineNotFoundError"
@@ -4939,22 +4939,6 @@ export type PermissionReplyInput = {
 
 export type PermissionReplyOutput = void
 
-export type ClientFileAttachInput = { readonly sessionID: string; readonly roots: ReadonlyArray<string> }
-
-export type ClientFileAttachOutput = void
-
-export type ClientFileDetachInput = { readonly sessionID: string }
-
-export type ClientFileDetachOutput = void
-
-export type ClientFileReplyInput = {
-  readonly sessionID: string
-  readonly requestID: string
-  readonly error?: string | undefined
-}
-
-export type ClientFileReplyOutput = void
-
 export type FileReadInput = {
   readonly location?: { readonly directory?: string | undefined } | undefined
   readonly path: string
@@ -5392,6 +5376,22 @@ export type ExperimentalArtifactsViewInput = {
 }
 
 export type ExperimentalArtifactsViewOutput = globalThis.Uint8Array
+
+export type ExperimentalClientFileAttachInput = { readonly sessionID: string; readonly roots: ReadonlyArray<string> }
+
+export type ExperimentalClientFileAttachOutput = void
+
+export type ExperimentalClientFileDetachInput = { readonly sessionID: string }
+
+export type ExperimentalClientFileDetachOutput = void
+
+export type ExperimentalClientFileReplyInput = {
+  readonly sessionID: string
+  readonly requestID: string
+  readonly error?: string | undefined
+}
+
+export type ExperimentalClientFileReplyOutput = void
 
 export type ExperimentalJobListInput = {
   readonly sessionID?: string | undefined

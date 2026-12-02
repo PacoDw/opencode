@@ -34,7 +34,6 @@ import type { Mcp } from "@opencode/schema/mcp"
 import type { PtyTicket } from "@opencode/schema/pty-ticket"
 import type { Credential } from "@opencode/schema/credential"
 import type { PermissionSaved } from "@opencode/schema/permission-saved"
-import type { ClientFile } from "@opencode/schema/client-file"
 import type { FileSystem } from "@opencode/schema/filesystem"
 import type { Command } from "@opencode/schema/command"
 import type { OpenCodeEvent } from "@opencode/protocol/groups/event"
@@ -42,6 +41,7 @@ import type { Pty } from "@opencode/schema/pty"
 import type { BlobStore } from "@opencode/schema/blob-store"
 import type { Automation } from "@opencode/schema/automation"
 import type { Artifact } from "@opencode/schema/artifact"
+import type { ClientFile } from "@opencode/schema/client-file"
 import type { Job } from "@opencode/schema/job"
 import type { Push } from "@opencode/schema/push"
 import type { Reference } from "@opencode/schema/reference"
@@ -2085,34 +2085,6 @@ export interface PermissionApi<E = never> {
   readonly reply: PermissionReplyOperation<E>
 }
 
-export type ClientFileAttachInput = { readonly sessionID: Session.ID; readonly roots: ReadonlyArray<AbsolutePath> }
-export type ClientFileAttachOutput = void
-export type ClientFileAttachOperation<E = never> = (
-  input: ClientFileAttachInput,
-) => Effect.Effect<ClientFileAttachOutput, E>
-
-export type ClientFileDetachInput = { readonly sessionID: Session.ID }
-export type ClientFileDetachOutput = void
-export type ClientFileDetachOperation<E = never> = (
-  input: ClientFileDetachInput,
-) => Effect.Effect<ClientFileDetachOutput, E>
-
-export type ClientFileReplyInput = {
-  readonly sessionID: Session.ID
-  readonly requestID: ClientFile.ID
-  readonly error?: string | undefined
-}
-export type ClientFileReplyOutput = void
-export type ClientFileReplyOperation<E = never> = (
-  input: ClientFileReplyInput,
-) => Effect.Effect<ClientFileReplyOutput, E>
-
-export interface ClientFileApi<E = never> {
-  readonly attach: ClientFileAttachOperation<E>
-  readonly detach: ClientFileDetachOperation<E>
-  readonly reply: ClientFileReplyOperation<E>
-}
-
 export type FileListInput = {
   readonly location?: { readonly directory?: string | undefined } | undefined
   readonly path?: string | undefined
@@ -2713,6 +2685,31 @@ export type ExperimentalArtifactsDeleteOperation<E = never> = (
   input: ExperimentalArtifactsDeleteInput,
 ) => Effect.Effect<ExperimentalArtifactsDeleteOutput, E>
 
+export type ExperimentalClientFileAttachInput = {
+  readonly sessionID: Session.ID
+  readonly roots: ReadonlyArray<AbsolutePath>
+}
+export type ExperimentalClientFileAttachOutput = void
+export type ExperimentalClientFileAttachOperation<E = never> = (
+  input: ExperimentalClientFileAttachInput,
+) => Effect.Effect<ExperimentalClientFileAttachOutput, E>
+
+export type ExperimentalClientFileDetachInput = { readonly sessionID: Session.ID }
+export type ExperimentalClientFileDetachOutput = void
+export type ExperimentalClientFileDetachOperation<E = never> = (
+  input: ExperimentalClientFileDetachInput,
+) => Effect.Effect<ExperimentalClientFileDetachOutput, E>
+
+export type ExperimentalClientFileReplyInput = {
+  readonly sessionID: Session.ID
+  readonly requestID: ClientFile.ID
+  readonly error?: string | undefined
+}
+export type ExperimentalClientFileReplyOutput = void
+export type ExperimentalClientFileReplyOperation<E = never> = (
+  input: ExperimentalClientFileReplyInput,
+) => Effect.Effect<ExperimentalClientFileReplyOutput, E>
+
 export type ExperimentalJobListInput = {
   readonly sessionID?: Session.ID | undefined
   readonly kind?: Job.Kind | undefined
@@ -2984,6 +2981,11 @@ export interface ExperimentalApi<E = never> {
     readonly get: ExperimentalArtifactsGetOperation<E>
     readonly update: ExperimentalArtifactsUpdateOperation<E>
     readonly delete: ExperimentalArtifactsDeleteOperation<E>
+  }
+  readonly clientFile: {
+    readonly attach: ExperimentalClientFileAttachOperation<E>
+    readonly detach: ExperimentalClientFileDetachOperation<E>
+    readonly reply: ExperimentalClientFileReplyOperation<E>
   }
   readonly job: { readonly list: ExperimentalJobListOperation<E>; readonly cancel: ExperimentalJobCancelOperation<E> }
   readonly machine: {
@@ -3557,7 +3559,6 @@ export interface AppApi<E = never> {
   readonly project: ProjectApi<E>
   readonly form: FormApi<E>
   readonly permission: PermissionApi<E>
-  readonly clientFile: ClientFileApi<E>
   readonly file: FileApi<E>
   readonly command: CommandApi<E>
   readonly skill: SkillApi<E>

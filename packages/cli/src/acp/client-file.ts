@@ -47,7 +47,7 @@ export const make = Effect.fnUntraced(function* (input: {
         Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : Effect.succeed(reason(cause)),
       ),
       Effect.flatMap((error) =>
-        input.client.clientFile.reply({ sessionID: request.sessionID, requestID: request.id, error }),
+        input.client.experimental.clientFile.reply({ sessionID: request.sessionID, requestID: request.id, error }),
       ),
       // The tool stopped waiting: it was interrupted, or the session detached.
       Effect.catchTag("ClientFileRequestNotFoundError", () => Effect.void),
@@ -85,7 +85,7 @@ export const make = Effect.fnUntraced(function* (input: {
 
   const detach = (sessionID: Session.ID) =>
     Effect.sync(() => attached.delete(sessionID)).pipe(
-      Effect.andThen(input.client.clientFile.detach({ sessionID })),
+      Effect.andThen(input.client.experimental.clientFile.detach({ sessionID })),
       Effect.catchCause((cause) =>
         Cause.hasInterruptsOnly(cause) ? Effect.void : Effect.logWarning("ACP client file detach failed", cause),
       ),
@@ -96,10 +96,12 @@ export const make = Effect.fnUntraced(function* (input: {
       if (!(yield* Ref.get(input.capabilities)).writeTextFile) return
       yield* listen
       attached.add(sessionID)
-      yield* input.client.clientFile.attach({ sessionID, roots: roots.map((root) => AbsolutePath.make(root)) }).pipe(
-        Effect.catch(ACPClient.classify),
-        Effect.onError(() => Effect.sync(() => attached.delete(sessionID))),
-      )
+      yield* input.client.experimental.clientFile
+        .attach({ sessionID, roots: roots.map((root) => AbsolutePath.make(root)) })
+        .pipe(
+          Effect.catch(ACPClient.classify),
+          Effect.onError(() => Effect.sync(() => attached.delete(sessionID))),
+        )
       yield* Effect.addFinalizer(() => detach(sessionID))
     }),
   } satisfies Interface
