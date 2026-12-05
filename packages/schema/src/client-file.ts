@@ -23,6 +23,8 @@ export const WriteRequest = Schema.Struct({
   origin: SessionID,
   path: AbsolutePath,
   content: Schema.String,
+  /** Whether the file existed before this write; the client refreshes its snapshot only then. */
+  existed: Schema.Boolean,
 }).annotate({ identifier: "ClientFile.WriteRequest" })
 
 const WriteRequested = ephemeral({ type: "client-file.write.requested", schema: WriteRequest.fields })

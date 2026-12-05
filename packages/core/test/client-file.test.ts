@@ -59,10 +59,10 @@ const insertSessions = Effect.gen(function* () {
     .pipe(Effect.orDie)
 })
 
-const write = (path: string, content = "content", origin = parentID) =>
+const write = (path: string, content = "content", origin = parentID, existed = true) =>
   Effect.gen(function* () {
     const clientFile = yield* ClientFile.Service
-    return yield* clientFile.write({ owner: parentID, origin, path: AbsolutePath.make(path), content })
+    return yield* clientFile.write({ owner: parentID, origin, path: AbsolutePath.make(path), content, existed })
   })
 
 describe("ClientFile", () => {
@@ -105,7 +105,7 @@ describe("ClientFile", () => {
       const clientFile = yield* ClientFile.Service
       yield* clientFile.attach({ sessionID: parentID, roots: [root] })
 
-      const pending = yield* write("/project/a.ts", "after\n", childID).pipe(Effect.forkChild)
+      const pending = yield* write("/project/a.ts", "after\n", childID, false).pipe(Effect.forkChild)
       const request = yield* Queue.take(queue)
 
       expect(request).toMatchObject({
@@ -113,6 +113,7 @@ describe("ClientFile", () => {
         origin: childID,
         path: "/project/a.ts",
         content: "after\n",
+        existed: false,
       })
       expect(request.id).toStartWith("cfw_")
       expect(yield* clientFile.get(request.id)).toEqual(request)
@@ -136,6 +137,8 @@ describe("ClientFile", () => {
       expect(error).toBeInstanceOf(ClientFile.RejectedError)
       expect(error.message).toContain("/project/a.ts")
       expect(error.message).toContain("invalid path")
+      expect(error.message).toContain("The file was not written")
+      expect(error.message).toContain("Do not write it another way")
     }),
   )
 

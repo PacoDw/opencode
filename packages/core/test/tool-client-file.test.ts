@@ -177,7 +177,9 @@ describe("tool writes through an attached client", () => {
         const settled = yield* run("edit", { path: "hello.txt", oldString: "before", newString: "after" })
 
         expect(settled.status).toBe("completed")
-        expect(received).toMatchObject([{ sessionID, origin: sessionID, path: target, content: "after\nrest\n" }])
+        expect(received).toMatchObject([
+          { sessionID, origin: sessionID, path: target, content: "after\nrest\n", existed: true },
+        ])
         expect(local.writes).toEqual([])
         expect(local.formatted).toEqual([])
         expect(settled.metadata?.files?.[0]?.patch).toContain("-before\n+AFTER")
@@ -199,6 +201,8 @@ describe("tool writes through an attached client", () => {
 
         expect(settled.status).toBe("error")
         expect(settled.error?.message).toContain("the user rejected the change")
+        expect(settled.error?.message).toContain("The file was not written")
+        expect(settled.error?.message).toContain("Do not write it another way")
         expect(local.writes).toEqual([])
         expect(yield* read(target)).toBe("before\n")
       }).pipe(provide(tmp.path, local))
@@ -222,7 +226,7 @@ describe("tool writes through an attached client", () => {
 
         expect(settled.status).toBe("completed")
         expect(settled.output).toBe("Created file successfully: src/created.txt")
-        expect(received).toMatchObject([{ path: target, content: "created\n" }])
+        expect(received).toMatchObject([{ path: target, content: "created\n", existed: false }])
         expect(local.writes).toEqual([])
         expect(local.formatted).toEqual([])
         expect(yield* read(target)).toBe("created\n")

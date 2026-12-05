@@ -22,7 +22,7 @@ export class RejectedError extends Schema.TaggedError<RejectedError>()("ClientFi
   reason: Schema.String,
 }) {
   override get message() {
-    return `The client rejected the write to ${this.path}: ${this.reason}`
+    return `The editor rejected the write to ${this.path}: ${this.reason}. The file was not written. Do not write it another way (shell, scripts or other tools); tell the user what the editor reported.`
   }
 }
 
@@ -55,6 +55,7 @@ export interface WriteInput {
   readonly origin: SessionSchema.ID
   readonly path: AbsolutePath
   readonly content: string
+  readonly existed: boolean
 }
 
 export interface ReplyInput {
@@ -113,6 +114,7 @@ const layer = Layer.effect(
         origin: input.origin,
         path: input.path,
         content: input.content,
+        existed: input.existed,
       }
       const deferred = yield* Deferred.make<void, RejectedError | DetachedError>()
       return yield* Effect.uninterruptibleMask((restore) =>

@@ -65,6 +65,25 @@ describe("acp client file writes over the wire", () => {
     expect(acp.server.clientFiles.replies).toEqual([{ sessionID: acp.sessionId, requestID: "cfw_1" }])
   })
 
+  test("writes a new file without reading it first, even through a client that can read", async () => {
+    await using acp = await startSession({
+      capabilities: { readTextFile: true, writeTextFile: true },
+      readTextFile: () => {
+        throw RequestError.resourceNotFound("/workspace/created.ts")
+      },
+    })
+    const target = path.join(workspace, "created.ts")
+
+    acp.server.send(
+      clientFileWriteRequested(acp.sessionId, "cfw_new", { path: target, content: "created\n", existed: false }),
+    )
+    await acp.until(() => acp.server.clientFiles.replies.length > 0, "client file reply")
+
+    expect(acp.fileCalls).toEqual(["fs/write_text_file"])
+    expect(acp.fileWrites).toMatchObject([{ sessionId: acp.sessionId, path: target, content: "created\n" }])
+    expect(acp.server.clientFiles.replies).toEqual([{ sessionID: acp.sessionId, requestID: "cfw_new" }])
+  })
+
   test("reports a failed read to the server without writing", async () => {
     await using acp = await startSession({
       capabilities: { readTextFile: true, writeTextFile: true },
