@@ -32078,9 +32078,12 @@
               },
               "content": {
                 "type": "string"
+              },
+              "existed": {
+                "type": "boolean"
               }
             },
-            "required": ["id", "sessionID", "origin", "path", "content"],
+            "required": ["id", "sessionID", "origin", "path", "content", "existed"],
             "additionalProperties": false
           }
         },

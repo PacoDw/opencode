@@ -174,7 +174,7 @@ const layer = Layer.effect(
       locks.withLock(FileAccess.key(target))(
         Effect.gen(function* () {
           const prepared = yield* prepare
-          yield* clientFile.write({ owner, origin, path: target.absolute, content: prepared.text })
+          yield* clientFile.write({ owner, origin, path: target.absolute, content: prepared.text, existed: prepared.existed })
           return { prepared, result: { ...writeResult(target, prepared.existed), delegated: true as const } }
         }),
       )

@@ -32,9 +32,10 @@ export const make = Effect.fnUntraced(function* (input: {
 
   const write = (request: WriteRequest) =>
     Ref.get(input.capabilities).pipe(
-      // Zed diffs a write against its snapshot from the last read of the file, not the current buffer, so refresh it first.
+      // Zed diffs a write against its snapshot from the last read of the file, not the current buffer, so refresh it
+      // first. A new file has no snapshot to go stale, and editors fail a read of a file that does not exist yet.
       Effect.flatMap((capabilities) =>
-        capabilities.readTextFile
+        capabilities.readTextFile && request.existed
           ? input.connection.readTextFile({ sessionId: request.sessionID, path: request.path, limit: 1 })
           : Effect.void,
       ),

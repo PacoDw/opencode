@@ -435,7 +435,7 @@ export function shellNotice(sessionID: string, inboxID: string, shellID: string,
 export function clientFileWriteRequested(
   sessionID: string,
   id: string,
-  input: { readonly path: string; readonly content: string; readonly origin?: string },
+  input: { readonly path: string; readonly content: string; readonly origin?: string; readonly existed?: boolean },
 ) {
   return ephemeralEvent("client-file.write.requested", {
     id,
@@ -443,6 +443,7 @@ export function clientFileWriteRequested(
     origin: input.origin ?? sessionID,
     path: input.path,
     content: input.content,
+    existed: input.existed ?? true,
   })
 }
 

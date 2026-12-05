@@ -2182,7 +2182,14 @@ export type ClientFileWriteRequested = {
   metadata?: { [x: string]: any }
   type: "client-file.write.requested"
   location?: LocationRef
-  data: { id: ClientFileID; sessionID: SessionID; origin: SessionID; path: AbsolutePath; content: string }
+  data: {
+    id: ClientFileID
+    sessionID: SessionID
+    origin: SessionID
+    path: AbsolutePath
+    content: string
+    existed: boolean
+  }
 }
 
 export type PluginUpdated = {
