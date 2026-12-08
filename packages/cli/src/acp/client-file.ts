@@ -2,7 +2,7 @@ import { RequestError } from "@agentclientprotocol/sdk"
 import type { OpenCodeClient, OpenCodeEvent } from "@opencode/client/effect"
 import { AbsolutePath } from "@opencode/schema/schema"
 import type { Session } from "@opencode/schema/session"
-import { Cause, Context, Deferred, Duration, Effect, Ref, type Scope, Stream } from "effect"
+import { Cause, Clock, Context, Deferred, Duration, Effect, Ref, type Scope, Stream } from "effect"
 import type { Capabilities } from "./capabilities"
 import { ACPClient } from "./client"
 import type { ACPConnection } from "./connection"
@@ -11,10 +11,11 @@ import type { ACPError } from "./error"
 type WriteRequest = Extract<OpenCodeEvent, { type: "client-file.write.requested" }>["data"]
 
 /**
- * How long a write waits before it replies when the client saved other text than it was sent. Devin formats on save
- * and then, for a moment, fails a save of the same file as changed on disk, leaving the edit unsaved in its buffer.
+ * How long a write waits after the previous write to the same file. Devin formats a file just after it reports the
+ * save, and fails a save of the same file that arrives in the next moment as changed on disk, leaving that edit
+ * unsaved in its buffer.
  */
-export const ReformatSettle = Context.Reference<Duration.Input>("@opencode/cli/acp/ClientFile/ReformatSettle", {
+export const SameFileGap = Context.Reference<Duration.Input>("@opencode/cli/acp/ClientFile/SameFileGap", {
   defaultValue: () => "500 millis",
 })
 
@@ -36,11 +37,21 @@ export const make = Effect.fnUntraced(function* (input: {
   readonly capabilities: Ref.Ref<Capabilities>
 }) {
   const scope = yield* Effect.scope
-  const settle = yield* ReformatSettle
+  const gap = Duration.toMillis(yield* SameFileGap)
   const attached = new Set<string>()
+  // When each file's last write ended. The core writes a file once at a time, so one entry per path is enough.
+  const written = new Map<string, number>()
+
+  const spaced = Effect.fnUntraced(function* (path: string) {
+    const last = written.get(path)
+    if (last === undefined) return
+    const wait = last + gap - (yield* Clock.currentTimeMillis)
+    if (wait > 0) yield* Effect.sleep(Duration.millis(wait))
+  })
 
   const write = (request: WriteRequest) =>
-    Ref.get(input.capabilities).pipe(
+    spaced(request.path).pipe(
+      Effect.andThen(Ref.get(input.capabilities)),
       // Zed diffs a write against its snapshot from the last read of the file, not the current buffer, so refresh it
       // first. A new file has no snapshot to go stale, and editors fail a read of a file that does not exist yet.
       Effect.flatMap((capabilities) =>
@@ -51,19 +62,8 @@ export const make = Effect.fnUntraced(function* (input: {
       Effect.andThen(
         input.connection.writeTextFile({ sessionId: request.sessionID, path: request.path, content: request.content }),
       ),
-      // The tool holds the file's lock until the reply, so its next write to the file waits out the client's save.
-      Effect.andThen(
-        Effect.promise(() =>
-          Bun.file(request.path)
-            .text()
-            .then(
-              (saved) => saved !== request.content,
-              () => false,
-            ),
-        ),
-      ),
-      Effect.flatMap((reformatted) => (reformatted ? Effect.sleep(settle) : Effect.void)),
       Effect.as(undefined),
+      Effect.ensuring(Clock.currentTimeMillis.pipe(Effect.map((now) => written.set(request.path, now)))),
       // Any failure, a lost connection included, must reach the tool; an unanswered write never ends.
       Effect.catchCause((cause) =>
         Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : Effect.succeed(reason(cause)),

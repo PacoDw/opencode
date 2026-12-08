@@ -167,7 +167,7 @@ export type WireOptions = {
   readonly writeTextFile?: (request: WriteTextFileRequest) => WriteTextFileResponse | Promise<WriteTextFileResponse>
   readonly cancelDrainTimeout?: Duration.Input
   readonly backgroundNoticeGrace?: Duration.Input
-  readonly clientFileSettle?: Duration.Input
+  readonly clientFileGap?: Duration.Input
 }
 
 type FormReply = {
@@ -556,9 +556,9 @@ export async function startWire(options: WireOptions = {}) {
           ? effect
           : Effect.provideService(effect, ACPTurn.BackgroundNoticeGrace, options.backgroundNoticeGrace),
       (effect) =>
-        options.clientFileSettle === undefined
+        options.clientFileGap === undefined
           ? effect
-          : Effect.provideService(effect, ACPClientFile.ReformatSettle, options.clientFileSettle),
+          : Effect.provideService(effect, ACPClientFile.SameFileGap, options.clientFileGap),
       Effect.provide(Logger.layer([Logger.make((log) => logs.push({ message: log.message, cause: log.cause }))])),
     ),
   )

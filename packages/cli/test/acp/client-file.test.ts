@@ -1,7 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import path from "node:path"
 import { RequestError } from "@agentclientprotocol/sdk"
-import { tmpdir } from "../fixture/tmpdir"
 import { clientFileWriteRequested, makeSession, startSession, startWire } from "./wire-fixture"
 
 const workspace = path.resolve("/workspace")
@@ -122,71 +121,68 @@ describe("acp client file writes over the wire", () => {
     ])
   })
 
-  test("holds the reply while a client that changed the text on save settles", async () => {
-    await using tmp = await tmpdir()
-    const target = path.join(tmp.path, "lib.rs")
-    const written: number[] = []
+  test("spaces a write from the previous write to the same file", async () => {
+    const target = path.join(workspace, "lib.rs")
+    const calls: number[] = []
     await using acp = await startSession({
       capabilities: { writeTextFile: true },
-      clientFileSettle: "300 millis",
-      // An editor that formats on save, as Devin does with rust-analyzer.
-      writeTextFile: async (request) => {
-        await Bun.write(request.path, "fn a() -> u32 {\n    1\n}\n")
-        written.push(Date.now())
-        return {}
-      },
-    })
-
-    acp.server.send(
-      clientFileWriteRequested(acp.sessionId, "cfw_1", { path: target, content: "fn a() -> u32 {   1 }\n" }),
-    )
-    await acp.until(() => acp.server.clientFiles.replies.length > 0, "client file reply")
-
-    expect(Date.now() - written[0]!).toBeGreaterThanOrEqual(300)
-    expect(acp.server.clientFiles.replies).toEqual([{ sessionID: acp.sessionId, requestID: "cfw_1" }])
-  })
-
-  test.each([
-    { name: "saved the text it was sent", saves: true },
-    { name: "left nothing to read on disk", saves: false },
-  ])("replies at once when the client $name", async (row) => {
-    await using tmp = await tmpdir()
-    const target = path.join(tmp.path, "lib.rs")
-    await using acp = await startSession({
-      capabilities: { writeTextFile: true },
-      clientFileSettle: "1 hour",
-      writeTextFile: async (request) => {
-        if (row.saves) await Bun.write(request.path, request.content)
-        return {}
-      },
-    })
-
-    acp.server.send(clientFileWriteRequested(acp.sessionId, "cfw_1", { path: target, content: "fn a() {}\n" }))
-    await acp.until(() => acp.server.clientFiles.replies.length > 0, "client file reply")
-
-    expect(acp.server.clientFiles.replies).toEqual([{ sessionID: acp.sessionId, requestID: "cfw_1" }])
-  })
-
-  test("reports a failed write without waiting to settle", async () => {
-    await using tmp = await tmpdir()
-    const target = path.join(tmp.path, "lib.rs")
-    await Bun.write(target, "on disk\n")
-    await using acp = await startSession({
-      capabilities: { writeTextFile: true },
-      clientFileSettle: "1 hour",
+      clientFileGap: "300 millis",
       writeTextFile: () => {
-        throw RequestError.internalError(undefined, "the file changed on disk since it was opened")
+        calls.push(Date.now())
+        return {}
       },
     })
 
-    acp.server.send(clientFileWriteRequested(acp.sessionId, "cfw_1", { path: target, content: "different\n" }))
-    await acp.until(() => acp.server.clientFiles.replies.length > 0, "client file reply")
+    acp.server.send(clientFileWriteRequested(acp.sessionId, "cfw_1", { path: target, content: "fn a() {   1 }\n" }))
+    await acp.until(() => acp.server.clientFiles.replies.length === 1, "first reply")
+    acp.server.send(clientFileWriteRequested(acp.sessionId, "cfw_2", { path: target, content: "fn a() { 2 }\n" }))
+    await acp.until(() => acp.server.clientFiles.replies.length === 2, "second reply")
 
+    expect(calls[1]! - calls[0]!).toBeGreaterThanOrEqual(300)
     expect(acp.server.clientFiles.replies).toEqual([
-      { sessionID: acp.sessionId, requestID: "cfw_1", error: expect.stringContaining("changed on disk") },
+      { sessionID: acp.sessionId, requestID: "cfw_1" },
+      { sessionID: acp.sessionId, requestID: "cfw_2" },
     ])
   })
 
+  test("spaces a write from a failed write to the same file", async () => {
+    const target = path.join(workspace, "lib.rs")
+    const calls: number[] = []
+    await using acp = await startSession({
+      capabilities: { writeTextFile: true },
+      clientFileGap: "300 millis",
+      writeTextFile: () => {
+        calls.push(Date.now())
+        if (calls.length === 1) throw RequestError.internalError(undefined, "the file changed on disk")
+        return {}
+      },
+    })
+
+    acp.server.send(clientFileWriteRequested(acp.sessionId, "cfw_1", { path: target, content: "one\n" }))
+    await acp.until(() => acp.server.clientFiles.replies.length === 1, "first reply")
+    acp.server.send(clientFileWriteRequested(acp.sessionId, "cfw_2", { path: target, content: "two\n" }))
+    await acp.until(() => acp.server.clientFiles.replies.length === 2, "second reply")
+
+    expect(calls[1]! - calls[0]!).toBeGreaterThanOrEqual(300)
+  })
+
+  test("writes the first write of a file and writes to other files at once", async () => {
+    await using acp = await startSession({ capabilities: { writeTextFile: true }, clientFileGap: "1 hour" })
+
+    acp.server.send(
+      clientFileWriteRequested(acp.sessionId, "cfw_a", { path: path.join(workspace, "a.rs"), content: "a\n" }),
+    )
+    await acp.until(() => acp.server.clientFiles.replies.length === 1, "first reply")
+    acp.server.send(
+      clientFileWriteRequested(acp.sessionId, "cfw_b", { path: path.join(workspace, "b.rs"), content: "b\n" }),
+    )
+    await acp.until(() => acp.server.clientFiles.replies.length === 2, "second reply")
+
+    expect(acp.server.clientFiles.replies).toEqual([
+      { sessionID: acp.sessionId, requestID: "cfw_a" },
+      { sessionID: acp.sessionId, requestID: "cfw_b" },
+    ])
+  })
   test("detaches a session when the client closes it", async () => {
     await using acp = await startSession({ capabilities: { writeTextFile: true } })
 
