@@ -49,6 +49,11 @@ export const CancelDrainTimeout = Context.Reference<Duration.Input>("@opencode/c
   defaultValue: () => "5 seconds",
 })
 
+/** How long an idle turn waits for an ended job's notice to wake the session before it gives up on it. */
+export const BackgroundNoticeGrace = Context.Reference<Duration.Input>("@opencode/cli/acp/Turn/BackgroundNoticeGrace", {
+  defaultValue: () => "5 seconds",
+})
+
 type Subscription = {
   readonly scope: Scope.Closeable
   readonly events: Queue.Dequeue<OpenCodeEvent, unknown>
@@ -77,6 +82,7 @@ export const make = Effect.fnUntraced(function* (input: {
 }) {
   const scope = yield* Effect.scope
   const drainTimeout = yield* CancelDrainTimeout
+  const noticeGrace = yield* BackgroundNoticeGrace
   const turns = yield* FiberMap.make<string, PromptResponse, ACPError.Failure>()
   const backgrounds = new WeakMap<Attached, Background>()
 
@@ -95,6 +101,7 @@ export const make = Effect.fnUntraced(function* (input: {
         children: inherited.children,
         openChildren: inherited.openChildren,
         shells: inherited.shells,
+        jobs: inherited.jobs,
       })
     }
     // Parented to the service scope; the session scope may already be closed.
@@ -219,8 +226,7 @@ export const make = Effect.fnUntraced(function* (input: {
     }
   }
 
-  const advance = Effect.fnUntraced(function* (turn: Turn) {
-    const event = yield* take(turn.subscription)
+  const advance = Effect.fnUntraced(function* (turn: Turn, event: OpenCodeEvent) {
     const folded = yield* Ref.modify(turn.state, (current) => {
       const next = ACPTranslate.fold(current, event, turn.ctx)
       return [next, next.state]
@@ -229,19 +235,28 @@ export const make = Effect.fnUntraced(function* (input: {
     return folded
   })
 
+  // The turn stays open while background jobs can still wake the session: a client shows nothing a woken session
+  // does after its prompt returned.
   const consume = Effect.fnUntraced(function* (turn: Turn) {
+    let terminal: ACPTranslate.Terminal | undefined
     while (true) {
-      const folded = yield* advance(turn)
-      if (folded.terminal) {
-        yield* asksSettled(turn.subscription)
-        return folded.terminal
-      }
+      const grace = terminal !== undefined && ACPTranslate.awaitingNotices(yield* Ref.get(turn.state))
+      const event = grace
+        ? yield* take(turn.subscription).pipe(Effect.timeoutOption(noticeGrace))
+        : Option.some(yield* take(turn.subscription))
+      if (Option.isSome(event)) terminal = (yield* advance(turn, event.value)).terminal ?? terminal
+      else yield* Ref.update(turn.state, ACPTranslate.forgetEnded)
+      if (terminal === undefined) continue
+      const state = yield* Ref.get(turn.state)
+      if (terminal === "succeeded" && (!state.idle || ACPTranslate.waiting(state))) continue
+      yield* asksSettled(turn.subscription)
+      return terminal
     }
   })
 
   const followBackground = Effect.fnUntraced(function* (turn: Turn) {
     while (true) {
-      const folded = yield* advance(turn)
+      const folded = yield* advance(turn, yield* take(turn.subscription))
       if (folded.terminal && !ACPTranslate.pending(folded.state)) return yield* asksSettled(turn.subscription)
     }
   })
@@ -298,6 +313,8 @@ export const make = Effect.fnUntraced(function* (input: {
     events: Fiber.Fiber<ACPTranslate.Terminal, ACPError.Failure>,
   ) {
     yield* Deferred.succeed(turn.cancelled, undefined)
+    // Only background jobs are left: stopping frees the client and leaves them running, to report in a later turn.
+    if ((yield* Ref.get(turn.state)).idle) return
     yield* input.client.session
       .interrupt({ sessionID: turn.ctx.sessionID })
       .pipe(
@@ -319,6 +336,9 @@ export const make = Effect.fnUntraced(function* (input: {
       const connected = yield* take(turn.subscription)
       if (connected.type !== "server.connected")
         return yield* Effect.die(new Error(`expected server.connected, got ${connected.type}`))
+      yield* Effect.forEach(ACPTranslate.resumeJobs(yield* Ref.get(turn.state)), (output) => interpret(turn, output), {
+        discard: true,
+      })
       const events = yield* consume(turn).pipe(Effect.forkScoped)
       return yield* Effect.gen(function* () {
         yield* submit(attached, prompt)

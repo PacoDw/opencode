@@ -165,6 +165,7 @@ export type WireOptions = {
   readonly readTextFile?: (request: ReadTextFileRequest) => ReadTextFileResponse | Promise<ReadTextFileResponse>
   readonly writeTextFile?: (request: WriteTextFileRequest) => WriteTextFileResponse | Promise<WriteTextFileResponse>
   readonly cancelDrainTimeout?: Duration.Input
+  readonly backgroundNoticeGrace?: Duration.Input
 }
 
 type FormReply = {
@@ -432,6 +433,45 @@ export function shellNotice(sessionID: string, inboxID: string, shellID: string,
   })
 }
 
+type JobInfo = EventData<"experimental.job.updated">["info"]
+
+/** A background job's state, as the server reports it while the job starts, runs and ends. */
+export function backgroundJob(
+  sessionID: string,
+  kind: JobInfo["kind"],
+  id: string,
+  status: JobInfo["status"] = "running",
+) {
+  const base = { id, sessionID, status, time: { started: 1 } }
+  const info: JobInfo =
+    kind === "subagent"
+      ? { kind, ...base, childSessionID: id, agent: "task-author", description: "MEQ-01" }
+      : kind === "shell"
+        ? { kind, ...base, shellID: id, command: "bun test" }
+        : kind === "image"
+          ? { kind, ...base, path: "/workspace/out.png", model: "test/image" }
+          : kind === "video"
+            ? { kind, ...base, path: "/workspace/out.mp4" }
+            : { kind, ...base, title: "Script" }
+  return ephemeralEvent("experimental.job.updated", { info })
+}
+
+/** The notice a finished background job queues. A subagent's names its child session; the others name the job. */
+export function jobNotice(sessionID: string, inboxID: string, kind: JobInfo["kind"], id: string) {
+  return durableEvent("session.inbox.enqueued", {
+    sessionID,
+    inboxID,
+    item: {
+      type: "synthetic",
+      payload: {
+        text: `<background-result kind="${kind}" id="${id}">`,
+        metadata: kind === "subagent" ? { source: "subagent", childID: id } : { source: kind, jobID: id },
+      },
+      delivery: "steer",
+    },
+  })
+}
+
 export function clientFileWriteRequested(
   sessionID: string,
   id: string,
@@ -509,6 +549,10 @@ export async function startWire(options: WireOptions = {}) {
         options.cancelDrainTimeout === undefined
           ? effect
           : Effect.provideService(effect, ACPTurn.CancelDrainTimeout, options.cancelDrainTimeout),
+      (effect) =>
+        options.backgroundNoticeGrace === undefined
+          ? effect
+          : Effect.provideService(effect, ACPTurn.BackgroundNoticeGrace, options.backgroundNoticeGrace),
       Effect.provide(Logger.layer([Logger.make((log) => logs.push({ message: log.message, cause: log.cause }))])),
     ),
   )

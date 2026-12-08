@@ -2,11 +2,14 @@ import { describe, expect, test } from "bun:test"
 import type { SessionNotification } from "@agentclientprotocol/sdk"
 import { ACPElicitation } from "../../src/acp/elicitation"
 import {
+  backgroundJob,
   backgroundShell,
   childCreated,
   delivered,
   durableEvent,
   ephemeralEvent,
+  interrupted,
+  jobNotice,
   permissionAsked,
   shellNotice,
   startSession,
@@ -16,6 +19,7 @@ import {
   toolStarted,
   toolSucceeded,
   turn,
+  type Wire,
 } from "./wire-fixture"
 
 const grandchild = {
@@ -266,10 +270,252 @@ describe("acp turn events over the wire", () => {
 
     acp.server.active.add(acp.sessionId)
     expect(await steer()).toEqual({ outcome: "injected" })
-    expect(acp.server.prompts).toEqual([expect.objectContaining({ text: "redirect", delivery: "steer", resume: false })])
+    expect(acp.server.prompts).toEqual([
+      expect.objectContaining({ text: "redirect", delivery: "steer", resume: false }),
+    ])
   })
 })
 
+describe("acp turns with background jobs", () => {
+  const indicator = (id: string) => (item: SessionNotification) =>
+    item.update.sessionUpdate === "tool_call" && item.update.toolCallId === `job:${id}`
+
+  test.each(["subagent", "codemode", "shell", "image", "video"] as const)(
+    "keeps the turn open until a background %s job wakes the session, and shows what the woken session does",
+    async (kind) => {
+      // A subagent job is named after its child session.
+      const job = kind === "subagent" ? "ses_job" : "job_1"
+      await using acp = await startSession({
+        onPrompt: ({ sessionID, id }) => turn(sessionID, id, backgroundJob(sessionID, kind, job)),
+      })
+      const sessionID = acp.sessionId
+
+      const prompt = acp.prompt(sessionID, "launch")
+      await acp.waitForUpdate(indicator(job))
+      acp.server.send(
+        backgroundJob(sessionID, kind, job, "completed"),
+        jobNotice(sessionID, "msg_notice", kind, job),
+        ...turn(sessionID, "msg_notice", textDelta(sessionID, "msg_reaction", "reviewed")),
+      )
+
+      expect((await prompt).stopReason).toBe("end_turn")
+      expect(updatesBeforeResponse(acp)).toMatchObject([
+        { sessionUpdate: "tool_call", toolCallId: `job:${job}`, kind: "other", status: "in_progress" },
+        { sessionUpdate: "tool_call_update", toolCallId: `job:${job}`, status: "completed" },
+        { sessionUpdate: "agent_message_chunk", messageId: "msg_reaction", content: { text: "reviewed" } },
+      ])
+    },
+  )
+
+  test("responds at once when a job ends and its notice is delivered within the turn", async () => {
+    await using acp = await startSession({
+      onPrompt: ({ sessionID, id }) =>
+        turn(
+          sessionID,
+          id,
+          backgroundJob(sessionID, "codemode", "job_1"),
+          backgroundJob(sessionID, "codemode", "job_1", "completed"),
+          jobNotice(sessionID, "msg_notice", "codemode", "job_1"),
+          delivered(sessionID, "msg_notice"),
+          textDelta(sessionID, "msg_reaction", "done"),
+        ),
+    })
+
+    expect((await acp.prompt(acp.sessionId, "launch")).stopReason).toBe("end_turn")
+    expect(updatesBeforeResponse(acp)).toMatchObject([
+      { toolCallId: "job:job_1", status: "in_progress" },
+      { toolCallId: "job:job_1", status: "completed" },
+      { messageId: "msg_reaction" },
+    ])
+  })
+
+  test("waits for every job, including one a woken turn starts", async () => {
+    await using acp = await startSession({
+      onPrompt: ({ sessionID, id }) =>
+        turn(sessionID, id, backgroundJob(sessionID, "subagent", "ses_a"), backgroundJob(sessionID, "shell", "sh_b")),
+    })
+    const sessionID = acp.sessionId
+
+    const prompt = acp.prompt(sessionID, "launch")
+    await acp.waitForUpdate(indicator("sh_b"))
+    acp.server.send(
+      backgroundJob(sessionID, "subagent", "ses_a", "completed"),
+      jobNotice(sessionID, "msg_notice_a", "subagent", "ses_a"),
+      ...turn(
+        sessionID,
+        "msg_notice_a",
+        textDelta(sessionID, "msg_after_a", "after a"),
+        backgroundJob(sessionID, "codemode", "cm_c"),
+      ),
+      backgroundJob(sessionID, "shell", "sh_b", "completed"),
+      jobNotice(sessionID, "msg_notice_b", "shell", "sh_b"),
+      ...turn(sessionID, "msg_notice_b", textDelta(sessionID, "msg_after_b", "after b")),
+    )
+    await acp.waitForUpdate(({ update }) => JSON.stringify(update).includes("after b"))
+    acp.server.send(
+      backgroundJob(sessionID, "codemode", "cm_c", "completed"),
+      jobNotice(sessionID, "msg_notice_c", "codemode", "cm_c"),
+      ...turn(sessionID, "msg_notice_c", textDelta(sessionID, "msg_after_c", "after c")),
+    )
+
+    expect((await prompt).stopReason).toBe("end_turn")
+    expect(updatesBeforeResponse(acp).filter((update) => update.sessionUpdate === "agent_message_chunk")).toMatchObject(
+      [{ messageId: "msg_after_a" }, { messageId: "msg_after_b" }, { messageId: "msg_after_c" }],
+    )
+  })
+
+  test.each(["error", "cancelled"] as const)(
+    "marks a job that ends as %s failed and still waits for its notice",
+    async (status) => {
+      await using acp = await startSession({
+        onPrompt: ({ sessionID, id }) => turn(sessionID, id, backgroundJob(sessionID, "codemode", "job_1")),
+      })
+      const sessionID = acp.sessionId
+
+      const prompt = acp.prompt(sessionID, "launch")
+      await acp.waitForUpdate(indicator("job_1"))
+      acp.server.send(
+        backgroundJob(sessionID, "codemode", "job_1", status),
+        jobNotice(sessionID, "msg_notice", "codemode", "job_1"),
+        ...turn(sessionID, "msg_notice", textDelta(sessionID, "msg_reaction", "it failed")),
+      )
+
+      expect((await prompt).stopReason).toBe("end_turn")
+      expect(updatesBeforeResponse(acp)).toMatchObject([
+        { toolCallId: "job:job_1", status: "in_progress" },
+        { toolCallId: "job:job_1", status: "failed", title: `Background (${status}): Script` },
+        { messageId: "msg_reaction" },
+      ])
+    },
+  )
+
+  test("waits for the notice of a job that ended while the session was idle", async () => {
+    await using acp = await startSession({
+      onPrompt: ({ sessionID, id }) => turn(sessionID, id, backgroundJob(sessionID, "codemode", "job_1")),
+    })
+    const sessionID = acp.sessionId
+
+    const prompt = acp.prompt(sessionID, "launch")
+    await acp.waitForUpdate(indicator("job_1"))
+    acp.server.send(backgroundJob(sessionID, "codemode", "job_1", "completed"))
+    await acp.waitForUpdate(
+      ({ update }) => update.sessionUpdate === "tool_call_update" && update.status === "completed",
+    )
+    acp.server.send(
+      jobNotice(sessionID, "msg_notice", "codemode", "job_1"),
+      ...turn(sessionID, "msg_notice", textDelta(sessionID, "msg_reaction", "late notice")),
+    )
+
+    expect((await prompt).stopReason).toBe("end_turn")
+    expect(updatesBeforeResponse(acp).at(-1)).toMatchObject({ messageId: "msg_reaction" })
+  })
+
+  test("gives up on a job that ended without a notice after the grace period", async () => {
+    await using acp = await startSession({
+      backgroundNoticeGrace: "20 millis",
+      onPrompt: ({ sessionID, id, text }) =>
+        text === "launch" ? turn(sessionID, id, backgroundJob(sessionID, "codemode", "job_1")) : turn(sessionID, id),
+    })
+    const sessionID = acp.sessionId
+
+    const prompt = acp.prompt(sessionID, "launch")
+    await acp.waitForUpdate(indicator("job_1"))
+    acp.server.send(backgroundJob(sessionID, "codemode", "job_1", "cancelled"))
+
+    expect((await prompt).stopReason).toBe("end_turn")
+    expect((await acp.prompt(sessionID, "again")).stopReason).toBe("end_turn")
+    expect(acp.updates.filter(indicator("job_1"))).toHaveLength(1)
+  })
+
+  test("stop while only jobs are left frees the client, and the next prompt waits for them", async () => {
+    await using acp = await startSession({
+      onPrompt: ({ sessionID, id, text }) =>
+        text === "launch" ? turn(sessionID, id, backgroundJob(sessionID, "subagent", "ses_job")) : turn(sessionID, id),
+    })
+    const sessionID = acp.sessionId
+
+    const launch = acp.prompt(sessionID, "launch")
+    await acp.waitForUpdate(indicator("ses_job"))
+    await settled(acp, sessionID)
+    await acp.notify("session/cancel", { sessionId: sessionID })
+    expect((await launch).stopReason).toBe("cancelled")
+    expect(acp.server.interrupts).toEqual([])
+
+    const again = acp.prompt(sessionID, "again")
+    await acp.until(() => acp.updates.filter(indicator("ses_job")).length === 2, "the job shown again")
+    await acp.until(() => acp.server.prompts.length === 2, "the second prompt")
+    await settled(acp, sessionID)
+    acp.server.send(
+      backgroundJob(sessionID, "subagent", "ses_job", "completed"),
+      jobNotice(sessionID, "msg_notice", "subagent", "ses_job"),
+      ...turn(sessionID, "msg_notice", textDelta(sessionID, "msg_reaction", "reviewed")),
+    )
+
+    expect((await again).stopReason).toBe("end_turn")
+    expect(updatesBeforeResponse(acp, 1).at(-1)).toMatchObject({ messageId: "msg_reaction" })
+  })
+
+  test("stop while a woken session works interrupts it", async () => {
+    await using acp = await startSession({
+      onPrompt: ({ sessionID, id }) => turn(sessionID, id, backgroundJob(sessionID, "codemode", "job_1")),
+      onInterrupt: ({ sessionID }) => [interrupted(sessionID)],
+    })
+    const sessionID = acp.sessionId
+
+    const prompt = acp.prompt(sessionID, "launch")
+    await acp.waitForUpdate(indicator("job_1"))
+    acp.server.send(
+      backgroundJob(sessionID, "codemode", "job_1", "completed"),
+      jobNotice(sessionID, "msg_notice", "codemode", "job_1"),
+      delivered(sessionID, "msg_notice"),
+      textDelta(sessionID, "msg_reaction", "working"),
+    )
+    await acp.waitForUpdate(({ update }) => JSON.stringify(update).includes("working"))
+    await acp.notify("session/cancel", { sessionId: sessionID })
+
+    expect((await prompt).stopReason).toBe("cancelled")
+    expect(acp.server.interrupts).toEqual([sessionID])
+  })
+
+  test("ignores jobs of other sessions", async () => {
+    await using acp = await startSession({
+      onPrompt: ({ sessionID, id }) =>
+        turn(
+          sessionID,
+          id,
+          backgroundJob("ses_other", "codemode", "job_other"),
+          backgroundJob("ses_child", "shell", "sh_child"),
+        ),
+    })
+
+    expect((await acp.prompt(acp.sessionId, "launch")).stopReason).toBe("end_turn")
+    expect(acp.updates.filter(indicator("job_other"))).toEqual([])
+    expect(acp.updates.filter(indicator("sh_child"))).toEqual([])
+  })
+})
+
+// A round trip through the agent, so the events sent before it are folded.
+async function settled(acp: Wire, sessionId: string) {
+  await acp.request("session/set_mode", { sessionId, modeId: "build" })
+}
+
+// The session updates the client received before the response to its nth prompt.
+function updatesBeforeResponse(acp: Wire, nth = 0) {
+  const responses = acp.received.flatMap((message, index) =>
+    "result" in message &&
+    typeof message.result === "object" &&
+    message.result !== null &&
+    "stopReason" in message.result
+      ? [index]
+      : [],
+  )
+  const response = responses[nth]
+  expect(response).toBeDefined()
+  const count = acp.received
+    .slice(0, response)
+    .filter((message) => "method" in message && message.method === "session/update").length
+  return turnUpdates(acp.updates.slice(0, count)).map((item) => item.update)
+}
 function turnUpdates(updates: readonly SessionNotification[]) {
   return updates.filter(
     (item) => item.update.sessionUpdate !== "available_commands_update" && item.update.sessionUpdate !== "usage_update",
