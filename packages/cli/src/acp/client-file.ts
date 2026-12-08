@@ -2,13 +2,21 @@ import { RequestError } from "@agentclientprotocol/sdk"
 import type { OpenCodeClient, OpenCodeEvent } from "@opencode/client/effect"
 import { AbsolutePath } from "@opencode/schema/schema"
 import type { Session } from "@opencode/schema/session"
-import { Cause, Deferred, Effect, Ref, type Scope, Stream } from "effect"
+import { Cause, Context, Deferred, Duration, Effect, Ref, type Scope, Stream } from "effect"
 import type { Capabilities } from "./capabilities"
 import { ACPClient } from "./client"
 import type { ACPConnection } from "./connection"
 import type { ACPError } from "./error"
 
 type WriteRequest = Extract<OpenCodeEvent, { type: "client-file.write.requested" }>["data"]
+
+/**
+ * How long a write waits before it replies when the client saved other text than it was sent. Devin formats on save
+ * and then, for a moment, fails a save of the same file as changed on disk, leaving the edit unsaved in its buffer.
+ */
+export const ReformatSettle = Context.Reference<Duration.Input>("@opencode/cli/acp/ClientFile/ReformatSettle", {
+  defaultValue: () => "500 millis",
+})
 
 export interface Interface {
   /**
@@ -28,6 +36,7 @@ export const make = Effect.fnUntraced(function* (input: {
   readonly capabilities: Ref.Ref<Capabilities>
 }) {
   const scope = yield* Effect.scope
+  const settle = yield* ReformatSettle
   const attached = new Set<string>()
 
   const write = (request: WriteRequest) =>
@@ -42,6 +51,18 @@ export const make = Effect.fnUntraced(function* (input: {
       Effect.andThen(
         input.connection.writeTextFile({ sessionId: request.sessionID, path: request.path, content: request.content }),
       ),
+      // The tool holds the file's lock until the reply, so its next write to the file waits out the client's save.
+      Effect.andThen(
+        Effect.promise(() =>
+          Bun.file(request.path)
+            .text()
+            .then(
+              (saved) => saved !== request.content,
+              () => false,
+            ),
+        ),
+      ),
+      Effect.flatMap((reformatted) => (reformatted ? Effect.sleep(settle) : Effect.void)),
       Effect.as(undefined),
       // Any failure, a lost connection included, must reach the tool; an unanswered write never ends.
       Effect.catchCause((cause) =>

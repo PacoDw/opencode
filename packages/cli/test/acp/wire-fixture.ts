@@ -39,6 +39,7 @@ import { createTwoFilesPatch } from "diff"
 import { Duration, Effect, Exit, Logger, Option, Schema, Scope } from "effect"
 import { FetchHttpClient } from "effect/http"
 import { ACP } from "../../src/acp/agent"
+import { ACPClientFile } from "../../src/acp/client-file"
 import { ACPTurn } from "../../src/acp/turn"
 
 // The fake server sends and stores the wire form of each value.
@@ -166,6 +167,7 @@ export type WireOptions = {
   readonly writeTextFile?: (request: WriteTextFileRequest) => WriteTextFileResponse | Promise<WriteTextFileResponse>
   readonly cancelDrainTimeout?: Duration.Input
   readonly backgroundNoticeGrace?: Duration.Input
+  readonly clientFileSettle?: Duration.Input
 }
 
 type FormReply = {
@@ -553,6 +555,10 @@ export async function startWire(options: WireOptions = {}) {
         options.backgroundNoticeGrace === undefined
           ? effect
           : Effect.provideService(effect, ACPTurn.BackgroundNoticeGrace, options.backgroundNoticeGrace),
+      (effect) =>
+        options.clientFileSettle === undefined
+          ? effect
+          : Effect.provideService(effect, ACPClientFile.ReformatSettle, options.clientFileSettle),
       Effect.provide(Logger.layer([Logger.make((log) => logs.push({ message: log.message, cause: log.cause }))])),
     ),
   )
