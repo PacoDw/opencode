@@ -30,6 +30,15 @@ describe("acp turn events over the wire", () => {
   test.each([
     {
       childSessionUpdates: false,
+      late: [
+        {
+          sessionUpdate: "tool_call",
+          toolCallId: "ses_background:perm_background",
+          status: "pending",
+          title: "Research: /workspace/notes.md",
+        },
+        { sessionUpdate: "tool_call_update", toolCallId: "ses_background:perm_background", status: "completed" },
+      ],
       parent: [
         {
           sessionUpdate: "tool_call",
@@ -44,6 +53,7 @@ describe("acp turn events over the wire", () => {
     },
     {
       childSessionUpdates: true,
+      late: [],
       parent: [],
       child: [
         { childSessionId: "ses_child", depth: 1, type: "status", status: "created" },
@@ -110,10 +120,16 @@ describe("acp turn events over the wire", () => {
         permissionAsked("ses_background", "perm_after_end", { action: "read" }),
       )
       await acp.until(() => acp.server.replies.length === 2, "child permission replies")
-      expect(turnUpdates(acp.updates).slice(responded)).toEqual([])
+      await acp.until(() => turnUpdates(acp.updates).length - responded === row.late.length, "late updates")
+      // A background child's ask has no call on screen without the child extension, so the parent shows one.
+      expect(
+        turnUpdates(acp.updates)
+          .slice(responded)
+          .map((item) => item.update),
+      ).toMatchObject(row.late)
       expect((await acp.prompt(acp.sessionId, "again")).stopReason).toBe("end_turn")
 
-      expect(turnUpdates(acp.updates).map((item) => item.update)).toMatchObject(row.parent)
+      expect(turnUpdates(acp.updates).map((item) => item.update)).toMatchObject([...row.parent, ...row.late])
       expect(acp.childUpdates).toMatchObject(row.child)
       expect(acp.permissions).toMatchObject([
         {
@@ -191,7 +207,11 @@ describe("acp turn events over the wire", () => {
     await acp.waitForUpdate(({ update }) => JSON.stringify(update).includes("followup reaction"))
 
     expect(acp.server.replies).toEqual([{ sessionID: "ses_second", requestID: "perm_second", decision: "once" }])
-    expect(turnUpdates(acp.updates).map(({ update }) => update)).toMatchObject([
+    expect(
+      turnUpdates(acp.updates)
+        .map(({ update }) => update)
+        .filter((update) => update.sessionUpdate === "agent_message_chunk"),
+    ).toMatchObject([
       { messageId: "msg_reaction_1", content: { text: "first reaction" } },
       { messageId: "msg_chat", content: { text: "chat reply" } },
       { messageId: "msg_reaction_2", content: { text: "second reaction" } },

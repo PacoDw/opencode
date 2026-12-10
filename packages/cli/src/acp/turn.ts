@@ -194,6 +194,11 @@ export const make = Effect.fnUntraced(function* (input: {
           cwd: turn.ctx.cwd,
           tool: output.tool,
           child: output.child,
+          // A client with the child extension shows a child's asks itself. Without it, the client sees a child's
+          // calls only when they are projected into this turn.
+          shown:
+            (output.child !== undefined && turn.ctx.childUpdates) ||
+            (output.tool !== undefined && (!output.child || ACPTranslate.projectChild(turn.ctx, output.child))),
         }
         return queueAsk(turn, output.event.data.id, ACPPermission.ask(permission), "reject", (decision) =>
           ACPPermission.respond(permission, decision),

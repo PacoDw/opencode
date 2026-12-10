@@ -5,7 +5,7 @@ import type { Permission } from "@opencode/schema/permission"
 import type { Session } from "@opencode/schema/session"
 import { Patch } from "@opencode/util/patch"
 import { applyPatch, parsePatch, reversePatch, structuredPatch, type StructuredPatch } from "diff"
-import { Effect, Option, Schema } from "effect"
+import { Effect, Exit, Option, Schema } from "effect"
 import { ACPChild } from "./child"
 import { ACPClient } from "./client"
 import type { ACPConnection } from "./connection"
@@ -34,6 +34,8 @@ type Input = {
   readonly cwd: string
   readonly tool?: Tool
   readonly child?: ACPChild.Session
+  /** The client already shows the tool call the permission belongs to. */
+  readonly shown: boolean
 }
 
 const options: PermissionOption[] = [
@@ -46,7 +48,7 @@ const decodeFiles = Schema.decodeUnknownOption(Schema.Array(FileDiff.Info))
 
 export const ask = Effect.fnUntraced(function* (input: Input) {
   const toolName = input.tool?.name ?? input.event.data.action
-  const toolInput = input.tool?.input ?? input.event.data.metadata ?? {}
+  const toolInput = input.tool?.input ?? askedInput(input.event.data)
   const previews = yield* permissionPreviews(toolName, toolInput, input.event.data.metadata, input.cwd).pipe(
     Effect.orElseSucceed((): Preview[] => []),
   )
@@ -57,21 +59,53 @@ export const ask = Effect.fnUntraced(function* (input: Input) {
     state: { input: toolInput, title: title ? ACPChild.prefixTitle(input.child, title) : input.child?.title },
     cwd: input.cwd,
   })
-  const result = yield* input.connection.requestPermission({
+  const asked = {
+    ...toolCall,
+    // A tool's own title, such as a shell command, does not name the child it runs in.
+    ...(input.child && !title && toolCall.title ? { title: ACPChild.prefixTitle(input.child, toolCall.title) } : {}),
+    name: input.tool?.name,
+    rawInput: input.tool ? toolCall.rawInput : undefined,
+    locations: permissionLocations(toolName, toolInput, input.event.data, input.cwd),
+    ...(previews.length > 0 ? { content: previews } : {}),
+    ...(input.child ? { _meta: ACPChild.meta(input.child) } : {}),
+  }
+  const request = input.connection
+    .requestPermission({
+      sessionId: input.clientSessionID,
+      toolCall: asked,
+      options: input.event.data.save?.length ? options : options.filter((o) => o.kind !== "allow_always"),
+    })
+    .pipe(
+      Effect.map((result) => {
+        const selected = result.outcome.outcome === "selected" ? result.outcome.optionId : undefined
+        return selected === "once" || selected === "always" ? selected : ("reject" as const)
+      }),
+    )
+  if (input.shown) return yield* request
+  // A client shows a permission on its tool call. A call inside a script, or of a background subagent, has none on
+  // screen, so the client would wait for an approval nobody can see.
+  const update = (status: "completed" | "failed") =>
+    input.connection
+      .sessionUpdate({
+        sessionId: input.clientSessionID,
+        update: { sessionUpdate: "tool_call_update", toolCallId: asked.toolCallId, status },
+      })
+      .pipe(Effect.ignore)
+  yield* input.connection.sessionUpdate({
     sessionId: input.clientSessionID,
-    toolCall: {
-      ...toolCall,
-      name: input.tool?.name,
-      rawInput: input.tool ? toolCall.rawInput : undefined,
-      locations: permissionLocations(toolName, toolInput, input.event.data, input.cwd),
-      ...(previews.length > 0 ? { content: previews } : {}),
-      ...(input.child ? { _meta: ACPChild.meta(input.child) } : {}),
-    },
-    options: input.event.data.save?.length ? options : options.filter((o) => o.kind !== "allow_always"),
+    update: { sessionUpdate: "tool_call", ...asked },
   })
-  const selected = result.outcome.outcome === "selected" ? result.outcome.optionId : undefined
-  return selected === "once" || selected === "always" ? selected : "reject"
+  return yield* request.pipe(
+    Effect.onExit((exit) => update(Exit.isSuccess(exit) && exit.value !== "reject" ? "completed" : "failed")),
+  )
 })
+
+// A shell ask names its command only in its resources.
+function askedInput(ask: PermissionEvent["data"]): ToolInput {
+  const metadata = ask.metadata ?? {}
+  if (canonicalName(ask.action) !== "shell" || stringValue(metadata.command)) return metadata
+  return { ...metadata, command: ask.resources.join("\n") }
+}
 
 export function respond(input: Input, decision: Permission.Reply) {
   return input.client.permission.reply({ sessionID: input.sessionID, requestID: input.event.data.id, decision }).pipe(

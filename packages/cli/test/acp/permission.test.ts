@@ -5,6 +5,7 @@ import fs from "node:fs/promises"
 import path from "node:path"
 import { tmpdir } from "../fixture/tmpdir"
 import {
+  childCreated,
   delivered,
   fileDiff,
   ephemeralEvent,
@@ -318,6 +319,145 @@ function question(sessionID: string, id: string) {
   })
 }
 
+describe("acp permissions for calls the client does not show", () => {
+  const nested = (sessionID: string) =>
+    permissionAsked(sessionID, "perm_nested", {
+      action: "shell",
+      resources: ["git push -u origin feature"],
+      metadata: {},
+      source: { type: "tool", messageID: "msg_script", id: "call_inside_script" },
+    })
+
+  test.each([
+    { decision: "once", status: "completed" },
+    { decision: "reject", status: "failed" },
+  ])("shows a call inside a script before asking, and ends it as $status", async (row) => {
+    await using acp = await startSession({
+      onPrompt: ({ sessionID, id }) =>
+        turn(
+          sessionID,
+          id,
+          toolStarted(sessionID, "call_script", "execute"),
+          toolCalled(sessionID, "call_script", { code: "await tools.shell({command: 'git push'})" }),
+          nested(sessionID),
+        ),
+      permission: () => ({ outcome: { outcome: "selected", optionId: row.decision } }),
+    })
+
+    expect(await acp.prompt(acp.sessionId, "push")).toMatchObject({ stopReason: "end_turn" })
+
+    const shown = acp.updates.filter(({ update }) => "toolCallId" in update && update.toolCallId === "perm_nested")
+    expect(shown.map(({ update }) => update)).toMatchObject([
+      { sessionUpdate: "tool_call", status: "pending", title: "git push -u origin feature", kind: "execute" },
+      { sessionUpdate: "tool_call_update", status: row.status },
+    ])
+    expect(acp.permissions[0]?.toolCall).toMatchObject({
+      toolCallId: "perm_nested",
+      title: "git push -u origin feature",
+    })
+    expect(requestedAfterShown(acp, "perm_nested")).toBe(true)
+    expect(decisions(acp)).toEqual([["perm_nested", row.decision]])
+  })
+
+  test("asks on a call the client already shows without a second one", async () => {
+    await using acp = await startSession({
+      onPrompt: ({ sessionID, id }) =>
+        turn(
+          sessionID,
+          id,
+          toolStarted(sessionID, "call_push", "shell"),
+          toolCalled(sessionID, "call_push", { command: "git push" }),
+          permissionAsked(sessionID, "perm_push", {
+            action: "shell",
+            source: { type: "tool", messageID: "msg_push", id: "call_push" },
+          }),
+        ),
+      permission: allowOnce,
+    })
+
+    expect(await acp.prompt(acp.sessionId, "push")).toMatchObject({ stopReason: "end_turn" })
+
+    expect(acp.permissions[0]?.toolCall.toolCallId).toBe("call_push")
+    expect(
+      acp.updates.filter(({ update }) => update.sessionUpdate === "tool_call").map(({ update }) => update),
+    ).toMatchObject([{ toolCallId: "call_push" }])
+  })
+
+  test("shows a background subagent's call in the parent before asking", async () => {
+    await using acp = await startSession({
+      onPrompt: ({ sessionID, id, text }) =>
+        text === "launch"
+          ? turn(sessionID, id, childCreated("ses_bg", sessionID, "Research"))
+          : turn(
+              sessionID,
+              id,
+              toolStarted("ses_bg", "call_child", "shell"),
+              toolCalled("ses_bg", "call_child", { command: "git push" }),
+              permissionAsked("ses_bg", "perm_child", {
+                action: "shell",
+                source: { type: "tool", messageID: "msg_child", id: "call_child" },
+              }),
+            ),
+      permission: allowOnce,
+    })
+
+    expect(await acp.prompt(acp.sessionId, "launch")).toMatchObject({ stopReason: "end_turn" })
+    expect(await acp.prompt(acp.sessionId, "again")).toMatchObject({ stopReason: "end_turn" })
+
+    const id = "ses_bg:call_child"
+    expect(acp.permissions[0]?.toolCall).toMatchObject({ toolCallId: id, title: "Research: git push" })
+    expect(
+      acp.updates
+        .filter(({ update }) => "toolCallId" in update && update.toolCallId === id)
+        .map(({ update }) => update),
+    ).toMatchObject([
+      { sessionUpdate: "tool_call", status: "pending", title: "Research: git push" },
+      { sessionUpdate: "tool_call_update", status: "completed" },
+    ])
+    expect(requestedAfterShown(acp, id)).toBe(true)
+  })
+
+  test("ends the shown call as failed when the turn is cancelled during the ask", async () => {
+    await using acp = await startSession({
+      onPrompt: ({ sessionID, id }) => [delivered(sessionID, id), nested(sessionID)],
+      onInterrupt: ({ sessionID }) => [interrupted(sessionID)],
+      permission: (_request, signal) =>
+        new Promise<RequestPermissionResponse>((resolve) =>
+          signal.addEventListener("abort", () => resolve({ outcome: { outcome: "cancelled" } }), { once: true }),
+        ),
+    })
+
+    const prompt = acp.prompt(acp.sessionId, "push")
+    await acp.until(() => acp.permissions.length === 1, "the ask")
+    await acp.notify("session/cancel", { sessionId: acp.sessionId })
+
+    expect(await prompt).toMatchObject({ stopReason: "cancelled" })
+    await acp.waitForUpdate(
+      ({ update }) => update.sessionUpdate === "tool_call_update" && update.toolCallId === "perm_nested",
+      "the shown call ended",
+    )
+    expect(
+      acp.updates.find(
+        ({ update }) => update.sessionUpdate === "tool_call_update" && update.toolCallId === "perm_nested",
+      )?.update,
+    ).toMatchObject({ status: "failed" })
+  })
+})
+
+// The client got the call's tool_call before the permission request that names it.
+function requestedAfterShown(acp: Wire, toolCallId: string) {
+  const index = (match: (message: AnyRequest) => boolean) =>
+    acp.received.findIndex((message) => "method" in message && match(message as AnyRequest))
+  const shown = index(
+    (message) =>
+      message.method === "session/update" &&
+      JSON.stringify(message.params).includes(`"sessionUpdate":"tool_call","toolCallId":"${toolCallId}"`),
+  )
+  const asked = index(
+    (message) => message.method === "session/request_permission" && JSON.stringify(message.params).includes(toolCallId),
+  )
+  return shown >= 0 && asked > shown
+}
 function decisions(acp: Wire) {
   return acp.server.replies.map((reply) => [reply.requestID, reply.decision])
 }
